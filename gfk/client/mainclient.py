@@ -36,8 +36,10 @@ def kill_existing_script(script_name):
         except Exception:
             pass
     else:
-        subprocess.run(['pkill', '-f', script_name], stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
-        subprocess.run(['killall', '-q', script_name], stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+        try:
+            subprocess.run(['pkill', '-f', script_name], stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+        except OSError:
+            pass  # procps is not installed
 
 
 def run_script(script_name):
@@ -60,6 +62,10 @@ def signal_handler(sig, frame):
     print('\nShutting down GFK client...')
     for p in processes:
         try:
+            if IS_WINDOWS:
+                # terminate() would leave the QUIC worker (a child of quic_client.py) running
+                subprocess.run(['taskkill', '/F', '/T', '/PID', str(p.pid)],
+                               stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
             p.terminate()
             p.wait(timeout=3)
         except Exception:
@@ -71,6 +77,7 @@ def signal_handler(sig, frame):
 
 
 if __name__ == "__main__":
+    os.chdir(os.path.dirname(os.path.abspath(__file__)))
     signal.signal(signal.SIGINT, signal_handler)
     if not IS_WINDOWS:
         signal.signal(signal.SIGTERM, signal_handler)
@@ -84,9 +91,12 @@ if __name__ == "__main__":
     print("GFK running. Press Ctrl+C to stop.\n")
 
     try:
-        p1.wait()
-        p2.wait()
-        print("All subprocesses have completed.")
+        while True:
+            time.sleep(2)
+            for i, p in enumerate(processes):
+                if p.poll() is not None:
+                    print(f"{scripts[i]} exited ({p.returncode}). Restarting...", flush=True)
+                    processes[i] = subprocess.Popen([sys.executable, scripts[i]])
     except KeyboardInterrupt:
         signal_handler(None, None)
 

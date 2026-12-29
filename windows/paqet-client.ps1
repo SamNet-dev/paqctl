@@ -1,40 +1,40 @@
 #Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-    Paqet/GFK Windows Client v1.1.0 - Bypass Firewall Restrictions
+    Paqet/GFK Windows Client v1.1.1 - Bypass Firewall Restrictions
 
 .DESCRIPTION
     This script helps you connect to your server through firewalls that block normal connections.
     It supports two backends:
 
     PAQET (Recommended for most users)
-    ─────────────────────────────────
-    • Simple all-in-one solution with built-in SOCKS5 proxy
-    • Uses KCP protocol over raw sockets to bypass DPI
-    • Works on: Windows (with Npcap)
-    • Configuration: Just needs server IP, port, and encryption key
-    • Proxy: 127.0.0.1:1080 (SOCKS5)
+    ---------------------------------
+    * Simple all-in-one solution with built-in SOCKS5 proxy
+    * Uses KCP protocol over raw sockets to bypass DPI
+    * Works on: Windows (with Npcap)
+    * Configuration: Just needs server IP, port, and encryption key
+    * Proxy: 127.0.0.1:1080 (SOCKS5)
 
     GFW-KNOCKER (For heavily restricted networks)
-    ─────────────────────────────────────────────
-    • Uses "violated TCP" packets + QUIC tunnel to evade deep packet inspection
-    • More complex but better at evading sophisticated firewalls (like GFW)
-    • Works on: Windows (with Npcap + Python)
-    • Requires: Xray running on server port 443
-    • Proxy: 127.0.0.1:14000 (forwards to server's Xray SOCKS5)
+    ---------------------------------------------
+    * Uses "violated TCP" packets + QUIC tunnel to evade deep packet inspection
+    * More complex but better at evading sophisticated firewalls (like GFW)
+    * Works on: Windows (with Npcap + Python)
+    * Requires: Xray running on server port 443
+    * Proxy: 127.0.0.1:14000 (forwards to server's Xray SOCKS5)
 
     CAN I RUN BOTH?
-    ───────────────
+    ---------------
     Yes! Both can run simultaneously on different ports:
-    • Paqet SOCKS5: 127.0.0.1:1080
-    • GFK tunnel:   127.0.0.1:14000
+    * Paqet SOCKS5: 127.0.0.1:1080
+    * GFK tunnel:   127.0.0.1:14000
     This lets you have a backup if one method gets blocked.
 
 .NOTES
     Requirements:
-    • Administrator privileges (for raw socket access)
-    • Npcap (https://npcap.com) - auto-installed if missing
-    • Python 3.10+ (GFK only) - auto-installed if missing
+    * Administrator privileges (for raw socket access)
+    * Npcap (https://npcap.com) - auto-installed if missing
+    * Python 3.10+ (GFK only) - auto-installed if missing
 #>
 
 param(
@@ -48,10 +48,10 @@ param(
 $ErrorActionPreference = "Stop"
 
 # Directories and pinned versions (for stability - update after testing new releases)
-$ClientVersion = "v1.1.0"
+$ClientVersion = "v1.1.1"
 $InstallDir = "C:\paqet"
 $PaqetExe = "$InstallDir\paqet_windows_amd64.exe"
-$PaqetVersionPinned = "v1.0.0-alpha.20"   # Fallback if GitHub API unreachable
+$PaqetVersion = "v1.0.0-alpha.21"   # Tested version. Server and all clients must run the same one.
 $GfkDir = "$InstallDir\gfk"
 $ConfigFile = "$InstallDir\config.yaml"
 $SettingsFile = "$InstallDir\settings.conf"
@@ -73,22 +73,12 @@ function Write-Success { Write-Host "[OK] $args" -ForegroundColor Green }
 function Write-Warn { Write-Host "[WARN] $args" -ForegroundColor Yellow }
 function Write-Err { Write-Host "[ERROR] $args" -ForegroundColor Red }
 
-# Fetch latest paqet version from GitHub, fall back to pinned
-function Get-LatestPaqetVersion {
-    try {
-        $response = Invoke-RestMethod -Uri "https://api.github.com/repos/hanselime/paqet/releases/latest" -TimeoutSec 10
-        if ($response.tag_name -match '^v?\d+\.\d+\.\d+') {
-            return $response.tag_name
-        }
-    } catch {}
-    return $PaqetVersionPinned
-}
-$PaqetVersion = Get-LatestPaqetVersion
-
 # Input validation (security: prevent config injection)
 function Test-ValidIP {
     param([string]$IP)
-    return $IP -match '^(\d{1,3}\.){3}\d{1,3}$'
+    if ($IP -notmatch '^([0-9]{1,3}\.){3}[0-9]{1,3}$') { return $false }
+    foreach ($octet in $IP.Split('.')) { if ([int]$octet -gt 255) { return $false } }
+    return $true
 }
 
 function Test-ValidMAC {
@@ -96,18 +86,39 @@ function Test-ValidMAC {
     return $MAC -match '^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$'
 }
 
-function Test-SafeString {
+# Keys and auth codes: same character set as paqctl.sh (safe in YAML, Python and config strings)
+function Test-ValidSecret {
     param([string]$s)
-    # Block characters that could break Python string literals
-    if ($s.Contains('"') -or $s.Contains("'") -or $s.Contains('\') -or $s.Contains([char]10) -or $s.Contains([char]13)) {
-        return $false
+    return $s -match '^[A-Za-z0-9._~+/=@:,#%^*-]+$'
+}
+
+function Test-ValidPort {
+    param([string]$Port)
+    return ($Port -match '^[0-9]{1,5}$' -and [int]$Port -ge 1 -and [int]$Port -le 65535)
+}
+
+function Test-ValidHostPort {
+    param([string]$Address)
+    if ($Address -notmatch '^(\[[0-9a-fA-F:]+\]|[0-9a-zA-Z._-]+):([0-9]+)$') { return $false }
+    return (Test-ValidPort $Matches[2])
+}
+
+# GFK port mappings: local:remote[,local:remote...]
+function Test-ValidMappings {
+    param([string]$Mappings)
+    if ($Mappings -notmatch '^[0-9]+:[0-9]+(,[0-9]+:[0-9]+)*$') { return $false }
+    $seen = @()
+    foreach ($pair in $Mappings.Split(',')) {
+        $local, $remote = $pair.Split(':')
+        if (-not (Test-ValidPort $local) -or -not (Test-ValidPort $remote) -or $seen -contains $local) { return $false }
+        $seen += $local
     }
     return $true
 }
 
-#═══════════════════════════════════════════════════════════════════════
+#=======================================================================
 # Prerequisite Checks
-#═══════════════════════════════════════════════════════════════════════
+#=======================================================================
 
 function Test-Admin {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -121,13 +132,20 @@ function Test-Npcap {
     return (Test-Path $npcapPath) -or (Test-Path $wpcapDll)
 }
 
-function Test-Python {
-    try {
-        $version = & python --version 2>&1
-        return $version -match "Python 3\."
-    } catch {
-        return $false
+# Python 3.10+ command. The watchdog runs as SYSTEM, which may not have the user's PATH, so it uses the saved path.
+function Get-PythonCmd {
+    foreach ($cmd in @("python", (Get-Setting -Key "PYTHON_EXE"))) {
+        if (-not $cmd) { continue }
+        try {
+            $version = & $cmd --version 2>&1 | Out-String
+            if ($version -match 'Python 3\.([0-9]+)' -and [int]$Matches[1] -ge 10) { return $cmd }
+        } catch {}
     }
+    return $null
+}
+
+function Test-Python {
+    return [bool](Get-PythonCmd)
 }
 
 function Install-NpcapIfMissing {
@@ -180,10 +198,10 @@ function Install-PythonIfMissing {
 
     Write-Host ""
     Write-Host "===============================================" -ForegroundColor Red
-    Write-Host "  PYTHON 3 REQUIRED" -ForegroundColor Red
+    Write-Host "  PYTHON 3.10+ REQUIRED" -ForegroundColor Red
     Write-Host "===============================================" -ForegroundColor Red
     Write-Host ""
-    Write-Host "  GFW-knocker requires Python 3.x"
+    Write-Host "  GFW-knocker requires Python 3.10 or newer"
     Write-Host ""
     Write-Host "  Please install Python from:" -ForegroundColor Yellow
     Write-Host "  https://www.python.org/downloads/" -ForegroundColor Yellow
@@ -196,7 +214,9 @@ function Install-PythonIfMissing {
         Start-Process "https://www.python.org/downloads/"
     }
 
-    Read-Host "  Press Enter after installing Python"
+    Read-Host "  Press Enter after installing Python" | Out-Null
+    # This session still has the old PATH
+    $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
 
     if (Test-Python) {
         Write-Success "Python detected!"
@@ -209,9 +229,12 @@ function Install-PythonIfMissing {
 
 function Install-PythonPackages {
     Write-Info "Installing Python packages (scapy, aioquic)..."
+    $ErrorActionPreference = "Continue"  # pip prints warnings to stderr, which "Stop" turns into errors
     try {
-        & python -m pip install --quiet --upgrade pip 2>&1 | Out-Null
-        & python -m pip install --quiet scapy aioquic 2>&1 | Out-Null
+        $python = Get-PythonCmd
+        & $python -m pip install --quiet --upgrade pip 2>&1 | Out-Null
+        & $python -m pip install --quiet scapy aioquic 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "pip exited with code $LASTEXITCODE" }
         Write-Success "Python packages installed"
         return $true
     } catch {
@@ -221,15 +244,26 @@ function Install-PythonPackages {
     }
 }
 
-#═══════════════════════════════════════════════════════════════════════
+#=======================================================================
 # Network Detection
-#═══════════════════════════════════════════════════════════════════════
+#=======================================================================
 
 function Get-NetworkInfo {
-    $adapter = Get-NetAdapter | Where-Object {
-        $_.Status -eq "Up" -and
-        $_.InterfaceDescription -notmatch "Virtual|VirtualBox|VMware|Hyper-V|Loopback"
-    } | Select-Object -First 1
+    # Prefer the adapter that has the default route
+    $adapter = $null
+    $route = Get-NetRoute -DestinationPrefix "0.0.0.0/0" -ErrorAction SilentlyContinue |
+             Where-Object { $_.NextHop -ne "0.0.0.0" } |
+             Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1
+    if ($route) {
+        $adapter = Get-NetAdapter | Where-Object { $_.ifIndex -eq $route.InterfaceIndex } | Select-Object -First 1
+    }
+
+    if (-not $adapter) {
+        $adapter = Get-NetAdapter | Where-Object {
+            $_.Status -eq "Up" -and
+            $_.InterfaceDescription -notmatch "Virtual|VirtualBox|VMware|Hyper-V|Loopback"
+        } | Select-Object -First 1
+    }
 
     if (-not $adapter) {
         $adapter = Get-NetAdapter | Where-Object { $_.Status -eq "Up" } | Select-Object -First 1
@@ -241,7 +275,7 @@ function Get-NetworkInfo {
     }
 
     $ifIndex = $adapter.ifIndex
-    $ipConfig = Get-NetIPAddress -InterfaceIndex $ifIndex -AddressFamily IPv4 |
+    $ipConfig = Get-NetIPAddress -InterfaceIndex $ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
                 Where-Object { $_.PrefixOrigin -ne "WellKnown" } | Select-Object -First 1
     $gateway = Get-NetRoute -InterfaceIndex $ifIndex -DestinationPrefix "0.0.0.0/0" -ErrorAction SilentlyContinue |
                Select-Object -First 1
@@ -257,7 +291,7 @@ function Get-NetworkInfo {
     if ($gatewayIP) {
         $null = Test-Connection -ComputerName $gatewayIP -Count 1 -ErrorAction SilentlyContinue
         $arpEntry = Get-NetNeighbor -IPAddress $gatewayIP -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($arpEntry -and $arpEntry.LinkLayerAddress) {
+        if ($arpEntry -and $arpEntry.LinkLayerAddress -and $arpEntry.LinkLayerAddress -notmatch "^(00[-:]?)+$") {
             $gatewayMAC = $arpEntry.LinkLayerAddress -replace "-", ":"
         }
     }
@@ -271,9 +305,9 @@ function Get-NetworkInfo {
     }
 }
 
-#═══════════════════════════════════════════════════════════════════════
+#=======================================================================
 # Backend Detection
-#═══════════════════════════════════════════════════════════════════════
+#=======================================================================
 
 function Get-InstalledBackend {
     if (Test-Path $SettingsFile) {
@@ -307,13 +341,15 @@ function Save-Settings {
     param(
         [string]$Backend,
         [string]$ServerAddr = "",
-        [string]$SocksPort = "1080",
+        [string]$SocksPort = "",
         [string]$RoutingMode = "",
         [string]$ForwardPort = "",
         [string]$ForwardTarget = "",
         [string]$KcpProfile = "",
+        [string]$KcpMtu = "",
         [string]$TurboEnabled = "",
-        [string]$WatchdogEnabled = ""
+        [string]$WatchdogEnabled = "",
+        [string]$PythonExe = ""
     )
 
     $existing = @{}
@@ -332,6 +368,8 @@ function Save-Settings {
     if ($ForwardPort) { $existing["FORWARD_PORT"] = $ForwardPort }
     if ($ForwardTarget) { $existing["FORWARD_TARGET"] = $ForwardTarget }
     if ($KcpProfile) { $existing["KCP_PROFILE"] = $KcpProfile }
+    if ($KcpMtu) { $existing["KCP_MTU"] = $KcpMtu }
+    if ($PythonExe) { $existing["PYTHON_EXE"] = $PythonExe }
     if ($TurboEnabled) { $existing["TURBO_ENABLED"] = $TurboEnabled }
     if ($WatchdogEnabled) { $existing["WATCHDOG_ENABLED"] = $WatchdogEnabled }
 
@@ -346,14 +384,50 @@ function Save-Settings {
     [System.IO.File]::WriteAllLines($SettingsFile, $lines)
 }
 
-#═══════════════════════════════════════════════════════════════════════
+# Read back the GFK config. Returns $null if GFK is not configured.
+function Get-GfkParams {
+    if (-not (Test-Path "$GfkDir\parameters.py")) { return $null }
+    $c = Get-Content "$GfkDir\parameters.py" -Raw
+    $p = @{ Server = ""; Auth = ""; Mappings = "14000:443"; Socks = ""; VioPort = "45000"; QuicPort = "25000"; TcpFlags = "AP"; Mtu = "1200" }
+    if ($c -match '(?m)^(?:vps_ip|REMOTE_HOST)\s*=\s*["'']([^"'']+)["'']') { $p.Server = $Matches[1] }
+    if ($c -match '(?m)^(?:quic_auth_code|AUTH_CODE)\s*=\s*b?["'']([^"'']+)["'']') { $p.Auth = $Matches[1] }
+    if ($c -match '(?m)^tcp_port_mapping\s*=\s*\{([^}]+)\}') { $p.Mappings = $Matches[1] -replace '\s', '' }
+    if ($c -match '(?m)^socks_port\s*=\s*([0-9]+)') { $p.Socks = $Matches[1] }
+    if ($c -match '(?m)^vio_tcp_server_port\s*=\s*([0-9]+)') { $p.VioPort = $Matches[1] }
+    if ($c -match '(?m)^quic_server_port\s*=\s*([0-9]+)') { $p.QuicPort = $Matches[1] }
+    if ($c -match '(?m)^tcp_flags\s*=\s*["'']([A-Z]+)["'']') { $p.TcpFlags = $Matches[1] }
+    if ($c -match '(?m)^quic_mtu\s*=\s*([0-9]+)') { $p.Mtu = $Matches[1] }
+    $p.Socks = Get-GfkSocksPort -Mappings $p.Mappings -Wanted $p.Socks
+    return $p
+}
+
+# Local port of the SOCKS5 mapping. paqctl adds that mapping last.
+function Get-GfkSocksPort {
+    param([string]$Mappings, [string]$Wanted = "")
+    $locals = @($Mappings.Split(',') | ForEach-Object { $_.Split(':')[0] })
+    if ($locals -contains $Wanted) { return $Wanted }
+    return $locals[-1]
+}
+
+# Local SOCKS5 port of a backend
+function Get-ProxyPort {
+    param([string]$Backend)
+    if ($Backend -eq "gfk") {
+        $p = Get-GfkParams
+        if ($p) { return $p.Socks }
+        return "14000"
+    }
+    return (Get-Setting -Key "SOCKS_PORT" -DefaultValue "1080")
+}
+
+#=======================================================================
 # Paqet Functions
-#═══════════════════════════════════════════════════════════════════════
+#=======================================================================
 
 function Install-Paqet {
     Write-Host ""
     Write-Host "  Installing PAQET" -ForegroundColor Green
-    Write-Host "  ────────────────" -ForegroundColor Green
+    Write-Host "  ----------------" -ForegroundColor Green
     Write-Host "  Paqet is an all-in-one proxy solution with built-in SOCKS5."
     Write-Host "  It uses KCP protocol over raw sockets to bypass firewalls."
     Write-Host ""
@@ -377,9 +451,14 @@ function Install-Paqet {
     if (Test-Path $PaqetExe) {
         $installedVer = Get-InstalledPaqetVersion
         if ($installedVer -and $installedVer -ne $PaqetVersion) {
-            Write-Info "Updating existing paqet ($installedVer) to latest ($PaqetVersion)..."
+            Write-Info "Replacing paqet $installedVer with the tested version $PaqetVersion..."
+            Write-Warn "The server must run paqet $PaqetVersion too."
+            if (Get-Process -Name "paqet_windows_amd64" -ErrorAction SilentlyContinue) {
+                Stop-Process -Name "paqet_windows_amd64" -Force
+                Start-Sleep -Seconds 2
+            }
         } else {
-            Write-Info "paqet already installed ($($installedVer -or 'unknown version'))"
+            Write-Info "paqet already installed ($(if ($installedVer) { $installedVer } else { 'unknown version' }))"
             return $true
         }
     }
@@ -389,7 +468,7 @@ function Install-Paqet {
 
     Write-Info "Downloading paqet $PaqetVersion..."
     try {
-        Invoke-WebRequest -Uri $zipUrl -OutFile $zipFile
+        Invoke-WebRequest -Uri $zipUrl -OutFile $zipFile -UseBasicParsing
     } catch {
         Write-Err "Download failed: $_"
         return $false
@@ -405,6 +484,18 @@ function Install-Paqet {
     return $true
 }
 
+# Same values as paqctl.sh. Returns $null for an unknown profile.
+function Get-KcpProfile {
+    param([string]$Name)
+    switch ($Name) {
+        "standard"  { return @{ Conn = 2; Mtu = 1200; Wnd = 1024; Buf = 4194304; Mode = "fast" } }
+        "highloss"  { return @{ Conn = 4; Mtu = 1200; Wnd = 1024; Buf = 4194304; Mode = "fast" } }
+        "cdntunnel" { return @{ Conn = 8; Mtu = 1350; Wnd = 2048; Buf = 8388608; Mode = "fast" } }
+        "gaming"    { return @{ Conn = 2; Mtu = 1200; Wnd = 512; Buf = 4194304; Mode = "fast3" } }
+    }
+    return $null
+}
+
 function New-PaqetConfig {
     param(
         [Parameter(Mandatory)][string]$Server,
@@ -416,17 +507,25 @@ function New-PaqetConfig {
         [string]$ForwardPort = "14000",
         [string]$ForwardTarget = "127.0.0.1:80",
         [string]$KcpProfile = "standard",
-        [int]$KcpConn = 2,
-        [int]$KcpMtu = 1350,
-        [int]$KcpSndWnd = 1024,
-        [int]$KcpRcvWnd = 1024,
-        [int]$KcpNoDelay = 0,
-        [int]$KcpInterval = 20,
-        [int]$KcpResend = 2,
-        [int]$KcpNoCongestion = 0,
-        [int]$KcpSockBuf = 4194304,
-        [int]$KcpSmuxBuf = 4194304
+        [int]$KcpMtu = 0   # 0 = MTU of the profile, or the saved MTU if that is lower
     )
+
+    $Server = $Server.Trim(); $SecretKey = $SecretKey.Trim()
+    if (-not (Test-ValidHostPort $Server)) { Write-Err "Invalid server address '$Server' (expected IP:PORT)"; return $false }
+    if ($Server.StartsWith("[")) { Write-Err "IPv6 servers are not supported by this client"; return $false }
+    if (-not (Test-ValidSecret $SecretKey)) { Write-Err "Invalid encryption key (letters, digits and . _ ~ + / = @ : , # % ^ * - only)"; return $false }
+    if ($RoutingMode -ne "socks5" -and $RoutingMode -ne "forward") { Write-Err "Invalid routing mode '$RoutingMode'"; return $false }
+    if (-not (Test-ValidPort $SocksPort)) { Write-Err "Invalid SOCKS5 port '$SocksPort'"; return $false }
+    if (-not (Test-ValidPort $ForwardPort)) { Write-Err "Invalid forward port '$ForwardPort'"; return $false }
+    if (-not (Test-ValidHostPort $ForwardTarget)) { Write-Err "Invalid forward target '$ForwardTarget' (expected IP:PORT)"; return $false }
+    $kcp = Get-KcpProfile $KcpProfile
+    if (-not $kcp) { Write-Err "Unknown performance profile '$KcpProfile'"; return $false }
+    if ($KcpMtu -eq 0) {
+        $KcpMtu = $kcp.Mtu
+        $savedMtu = Get-Setting -Key "KCP_MTU"
+        if ($savedMtu -match '^[0-9]{3,4}$' -and [int]$savedMtu -ge 500 -and [int]$savedMtu -lt $KcpMtu) { $KcpMtu = [int]$savedMtu }
+    }
+    if ($KcpMtu -lt 500 -or $KcpMtu -gt 1500) { Write-Err "Invalid MTU '$KcpMtu' (500-1500)"; return $false }
 
     # Validate TCP flags (uppercase letters F,S,R,P,A,U,E,C, optionally comma-separated)
     if ($TcpLocalFlag -cnotmatch '^[FSRPAUEC]+(,[FSRPAUEC]+)*$') {
@@ -436,30 +535,6 @@ function New-PaqetConfig {
     if ($TcpRemoteFlag -cnotmatch '^[FSRPAUEC]+(,[FSRPAUEC]+)*$') {
         Write-Warn "Invalid TCP remote flag. Using default: PA"
         $TcpRemoteFlag = "PA"
-    }
-
-    $profileMtu = 1350
-    switch ($KcpProfile.ToLower()) {
-        "highloss" {
-            $KcpConn = 4; $profileMtu = 1300; $KcpSndWnd = 1024; $KcpRcvWnd = 1024
-            $KcpNoDelay = 0; $KcpInterval = 20; $KcpResend = 2; $KcpNoCongestion = 0; $KcpSockBuf = 4194304; $KcpSmuxBuf = 4194304
-        }
-        "cdntunnel" {
-            $KcpConn = 8; $profileMtu = 1400; $KcpSndWnd = 2048; $KcpRcvWnd = 2048
-            $KcpNoDelay = 0; $KcpInterval = 20; $KcpResend = 2; $KcpNoCongestion = 0; $KcpSockBuf = 8388608; $KcpSmuxBuf = 8388608
-        }
-        "gaming" {
-            $KcpConn = 2; $profileMtu = 1200; $KcpSndWnd = 512; $KcpRcvWnd = 512
-            $KcpNoDelay = 1; $KcpInterval = 10; $KcpResend = 2; $KcpNoCongestion = 1; $KcpSockBuf = 4194304; $KcpSmuxBuf = 4194304
-        }
-    }
-    $existingMtu = Get-Setting -Key "KCP_MTU" -DefaultValue ""
-    if ($KcpMtu -gt 0 -and $KcpMtu -ne 1350) {
-        if ($profileMtu -gt 0 -and $profileMtu -lt $KcpMtu) { $KcpMtu = $profileMtu }
-    } elseif ($existingMtu -match '^\d+$' -and [int]$existingMtu -gt 0) {
-        if ($profileMtu -gt 0 -and $profileMtu -lt [int]$existingMtu) { $KcpMtu = $profileMtu } else { $KcpMtu = [int]$existingMtu }
-    } else {
-        $KcpMtu = $profileMtu
     }
 
     Write-Info "Detecting network..."
@@ -472,6 +547,15 @@ function New-PaqetConfig {
 
     if (-not $net.GatewayMAC) {
         $net.GatewayMAC = Read-Host "  Enter gateway MAC (aa:bb:cc:dd:ee:ff)"
+    }
+    $net.GatewayMAC = "$($net.GatewayMAC)".Trim() -replace '-', ':'
+    if (-not (Test-ValidMAC $net.GatewayMAC)) { Write-Err "Invalid gateway MAC format"; return $false }
+
+    # paqet refuses adapter names longer than 15 bytes
+    if ([System.Text.Encoding]::UTF8.GetByteCount($net.Name) -gt 15) {
+        Write-Err "Adapter name '$($net.Name)' is too long for paqet (max 15 characters)."
+        Write-Info "Rename it, then configure again: Rename-NetAdapter -Name '$($net.Name)' -NewName 'Net0'"
+        return $false
     }
 
     # Convert comma-separated flags to YAML array format: PA,A -> ["PA", "A"]
@@ -488,6 +572,10 @@ function New-PaqetConfig {
 forward:
   - listen: "0.0.0.0:$ForwardPort"
     target: "$ForwardTarget"
+    protocol: "tcp"
+  - listen: "0.0.0.0:$ForwardPort"
+    target: "$ForwardTarget"
+    protocol: "udp"
 "@
     } else {
         $routingSection = @"
@@ -513,25 +601,22 @@ network:
   tcp:
     local_flag: $localFlagYaml
     remote_flag: $remoteFlagYaml
+  pcap:
+    sockbuf: $($kcp.Buf)
 
 server:
   addr: "$Server"
 
 transport:
   protocol: "kcp"
+  conn: $($kcp.Conn)
   kcp:
-    mode: "fast"
+    mode: "$($kcp.Mode)"
     key: "$SecretKey"
-    conn: $KcpConn
     mtu: $KcpMtu
-    sndwnd: $KcpSndWnd
-    rcvwnd: $KcpRcvWnd
-    nodelay: $KcpNoDelay
-    interval: $KcpInterval
-    resend: $KcpResend
-    nocongestion: $KcpNoCongestion
-    sockbuf: $KcpSockBuf
-    smuxbuf: $KcpSmuxBuf
+    sndwnd: $($kcp.Wnd)
+    rcvwnd: $($kcp.Wnd)
+    smuxbuf: $($kcp.Buf)
 "@
 
     # Ensure install directory exists
@@ -541,7 +626,7 @@ transport:
     }
 
     [System.IO.File]::WriteAllText($ConfigFile, $config)
-    Save-Settings -Backend "paqet" -ServerAddr $Server -SocksPort $SocksPort -RoutingMode $RoutingMode -ForwardPort $ForwardPort -ForwardTarget $ForwardTarget -KcpProfile $KcpProfile
+    Save-Settings -Backend "paqet" -ServerAddr $Server -SocksPort $SocksPort -RoutingMode $RoutingMode -ForwardPort $ForwardPort -ForwardTarget $ForwardTarget -KcpProfile $KcpProfile -KcpMtu "$KcpMtu"
     Write-Success "Configuration saved"
     return $true
 }
@@ -564,35 +649,38 @@ function Start-Paqet {
 
     $installedVer = Get-InstalledPaqetVersion
     if ($installedVer -and $installedVer -ne $PaqetVersion) {
-        Write-Warn "Notice: Installed paqet ($installedVer) differs from latest release ($PaqetVersion)."
-        Write-Info "If you experience connection issues after a server update, use Option 7 (Update paqet)."
+        Write-Warn "Installed paqet ($installedVer) differs from the tested version ($PaqetVersion)."
+        Write-Info "Server and all clients must run the same version. Use option 8 (Update paqet) and update the server too."
         Write-Host ""
     }
 
     Write-Host ""
     Write-Host "  Starting PAQET" -ForegroundColor Green
-    Write-Host "  ──────────────"
+    Write-Host "  --------------"
     Write-Host "  Paqet will connect to your server using KCP over raw sockets."
     Write-Host ""
-    Write-Host "  Your SOCKS5 proxy will be: 127.0.0.1:1080"
-    Write-Host "  Configure your browser to use this proxy."
+    if ((Get-Setting -Key "ROUTING_MODE") -eq "forward") {
+        Write-Host "  Forwarding port $(Get-Setting -Key "FORWARD_PORT") to $(Get-Setting -Key "FORWARD_TARGET")"
+    } else {
+        Write-Host "  Your SOCKS5 proxy will be: 127.0.0.1:$(Get-ProxyPort 'paqet')"
+        Write-Host "  Configure your browser to use this proxy."
+    }
     Write-Host ""
     Write-Info "Starting paqet..."
-    Write-Info "SOCKS5 proxy: 127.0.0.1:1080"
     Write-Info "Press Ctrl+C to stop"
     Write-Host ""
 
     & $PaqetExe run -c $ConfigFile
 }
 
-#═══════════════════════════════════════════════════════════════════════
+#=======================================================================
 # GFW-knocker Functions
-#═══════════════════════════════════════════════════════════════════════
+#=======================================================================
 
 function Install-Gfk {
     Write-Host ""
     Write-Host "  Installing GFW-KNOCKER" -ForegroundColor Yellow
-    Write-Host "  ──────────────────────" -ForegroundColor Yellow
+    Write-Host "  ----------------------" -ForegroundColor Yellow
     Write-Host "  GFK is an advanced anti-censorship tool designed for heavy DPI."
     Write-Host "  It uses 'violated TCP' packets + QUIC tunneling to evade detection."
     Write-Host ""
@@ -651,24 +739,44 @@ function New-GfkConfig {
     param(
         [Parameter(Mandatory)][string]$ServerIP,
         [Parameter(Mandatory)][string]$AuthCode,
-        [string]$SocksPort = "1080",
-        [string]$TcpFlags = "AP"
+        [string]$SocksPort = "",
+        [string]$TcpFlags = "AP",
+        [string]$PortMappings = "14000:443",
+        [string]$VioPort = "45000",
+        [string]$QuicPort = "25000",
+        [int]$Mtu = 1200
     )
 
     # Validate inputs (security: prevent config injection)
+    $ServerIP = $ServerIP.Trim(); $AuthCode = $AuthCode.Trim(); $PortMappings = $PortMappings -replace '\s', ''
     if (-not (Test-ValidIP $ServerIP)) {
         Write-Err "Invalid server IP format"
         return $false
     }
-    if (-not (Test-SafeString $AuthCode)) {
+    if (-not (Test-ValidSecret $AuthCode)) {
         Write-Err "Invalid auth code format"
         return $false
     }
     # Validate TCP flags (uppercase letters only: F,S,R,P,A,U,E,C)
-    if ($TcpFlags -cnotmatch '^[FSRPAUEC]+$') {
-        Write-Warn "Invalid TCP flags. Using default: AP"
-        $TcpFlags = "AP"
+    # The server ignores packets without A and P
+    if ($TcpFlags -cnotmatch '^(?=.*A)(?=.*P)[FSRPAUEC]+$') {
+        Write-Err "Invalid TCP flags '$TcpFlags' (A and P are required)"
+        return $false
     }
+    if (-not (Test-ValidMappings $PortMappings)) {
+        Write-Err "Invalid port mappings '$PortMappings' (expected local:remote,local:remote)"
+        return $false
+    }
+    if (-not (Test-ValidPort $VioPort) -or -not (Test-ValidPort $QuicPort)) {
+        Write-Err "Invalid VIO or QUIC port"
+        return $false
+    }
+    # Python does not accept numbers with a leading zero
+    $PortMappings = $PortMappings -replace '(^|[:,])0+(?=[0-9])', '$1'
+    $VioPort = [int]$VioPort
+    $QuicPort = [int]$QuicPort
+    $SocksPort = Get-GfkSocksPort -Mappings $PortMappings -Wanted $SocksPort
+    $Mtu = [Math]::Min(1500, [Math]::Max(1200, $Mtu))  # QUIC does not work below 1200
 
     Write-Info "Detecting network..."
     $net = Get-NetworkInfo
@@ -687,12 +795,12 @@ function New-GfkConfig {
         Write-Err "Invalid local IP detected"
         return $false
     }
-    if ($net.GatewayMAC -and -not (Test-ValidMAC $net.GatewayMAC)) {
+    $net.GatewayMAC = "$($net.GatewayMAC)".Trim() -replace '-', ':'  # scapy needs colons
+    if (-not (Test-ValidMAC $net.GatewayMAC)) {
         Write-Err "Invalid gateway MAC format"
         return $false
     }
 
-    $quicMtu = Get-Setting -Key "KCP_MTU" -DefaultValue "1350"
     # Create parameters.py for GFK (matching expected variable names)
     $params = @"
 # GFW-knocker client configuration (auto-generated)
@@ -708,17 +816,17 @@ vps_ip = "$ServerIP"
 xray_server_ip = "127.0.0.1"
 
 # Port mappings (local_port: remote_port)
-tcp_port_mapping = {14000: 443}
+tcp_port_mapping = {$($PortMappings -replace ':', ': ' -replace ',', ', ')}
 udp_port_mapping = {}
 
 # VIO (raw socket) ports
-vio_tcp_server_port = 45000
+vio_tcp_server_port = $VioPort
 vio_tcp_client_port = 40000
 vio_udp_server_port = 35000
 vio_udp_client_port = 30000
 
 # QUIC tunnel ports
-quic_server_port = 25000
+quic_server_port = $QuicPort
 quic_client_port = 20000
 quic_local_ip = "127.0.0.1"
 
@@ -726,7 +834,7 @@ quic_local_ip = "127.0.0.1"
 quic_verify_cert = False
 quic_idle_timeout = 86400
 udp_timeout = 300
-quic_mtu = $quicMtu
+quic_mtu = $Mtu
 quic_max_data = 1073741824
 quic_max_stream_data = 1073741824
 quic_auth_code = "$AuthCode"
@@ -747,7 +855,7 @@ socks_port = $SocksPort
     }
 
     [System.IO.File]::WriteAllText("$GfkDir\parameters.py", $params)
-    Save-Settings -Backend "gfk" -ServerAddr $ServerIP -SocksPort $SocksPort
+    Save-Settings -Backend "gfk"  # SERVER_ADDR and SOCKS_PORT belong to paqet
     Write-Success "GFK configuration saved"
     return $true
 }
@@ -758,8 +866,9 @@ function Start-Gfk {
         if (-not (Install-NpcapIfMissing)) { return }
     }
 
-    if (-not (Test-Python)) {
-        Write-Err "Python not found"
+    $python = Get-PythonCmd
+    if (-not $python) {
+        Write-Err "Python 3.10+ not found"
         return
     }
 
@@ -775,12 +884,12 @@ function Start-Gfk {
 
     Write-Host ""
     Write-Host "  Starting GFW-KNOCKER" -ForegroundColor Yellow
-    Write-Host "  ────────────────────"
+    Write-Host "  --------------------"
     Write-Host "  This will start:"
     Write-Host "    1. VIO client (raw socket handler)"
     Write-Host "    2. QUIC client (tunnel to server)"
     Write-Host ""
-    Write-Host "  Your SOCKS5 proxy will be: 127.0.0.1:14000"
+    Write-Host "  Your SOCKS5 proxy will be: 127.0.0.1:$(Get-ProxyPort 'gfk')"
     Write-Host "  Configure your browser to use this proxy."
     Write-Host ""
     Write-Info "Starting GFW-knocker client..."
@@ -788,20 +897,30 @@ function Start-Gfk {
     Write-Info "Press Ctrl+C to stop"
     Write-Host ""
 
+    # Two running clients would fight over the same ports
+    Get-GfkProcess | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+
     # Start GFK client
     Push-Location $GfkDir
     try {
-        & python mainclient.py
+        & $python mainclient.py
     } finally {
         Pop-Location
     }
 }
 
+# GFK processes, including the QUIC worker: its command line does not name the script,
+# so find it by its parent or by its UDP port (quic_client_port), also after its parent died.
+function Get-GfkProcess {
+    $all = @(Get-CimInstance Win32_Process -Filter "Name LIKE 'python%'" -ErrorAction SilentlyContinue)
+    $ids = @($all | Where-Object { $_.CommandLine -match "mainclient|quic_client|vio_client" } | ForEach-Object { $_.ProcessId })
+    $ids += @(Get-NetUDPEndpoint -LocalPort 20000 -ErrorAction SilentlyContinue | ForEach-Object { $_.OwningProcess })
+    $all | Where-Object { $ids -contains $_.ProcessId -or $ids -contains $_.ParentProcessId }
+}
+
 function Stop-GfkClient {
     New-Item -Path "$InstallDir\.stopped" -ItemType File -Force 2>$null | Out-Null
-    # Get-Process doesn't have CommandLine property - use CIM instead
-    $procs = Get-CimInstance Win32_Process -Filter "Name LIKE 'python%'" -ErrorAction SilentlyContinue |
-             Where-Object { $_.CommandLine -match "mainclient|quic_client|vio_client|gfk" }
+    $procs = @(Get-GfkProcess)
     if ($procs) {
         $procs | ForEach-Object {
             Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
@@ -812,9 +931,9 @@ function Stop-GfkClient {
     }
 }
 
-#═══════════════════════════════════════════════════════════════════════
+#=======================================================================
 # Common Functions
-#═══════════════════════════════════════════════════════════════════════
+#=======================================================================
 
 function Stop-Client {
     New-Item -Path "$InstallDir\.stopped" -ItemType File -Force 2>$null | Out-Null
@@ -853,7 +972,7 @@ function Get-ClientStatus {
 
     # Paqet
     if (Test-Path $PaqetExe) {
-        Write-Success "Paqet binary: Found"
+        Write-Success "Paqet binary: Found ($(Get-InstalledPaqetVersion))"
     }
 
     # GFK
@@ -873,14 +992,17 @@ function Get-ClientStatus {
     $paqetRunning = Get-Process -Name "paqet_windows_amd64" -ErrorAction SilentlyContinue
     if ($paqetRunning) {
         Write-Success "Paqet: RUNNING (PID: $($paqetRunning.Id))"
-        Write-Info "  SOCKS5 proxy: 127.0.0.1:1080"
+        if ((Get-Setting -Key "ROUTING_MODE") -eq "forward") {
+            Write-Info "  Forwarding port $(Get-Setting -Key "FORWARD_PORT") to $(Get-Setting -Key "FORWARD_TARGET")"
+        } else {
+            Write-Info "  SOCKS5 proxy: 127.0.0.1:$(Get-ProxyPort 'paqet')"
+        }
     }
-    $gfkRunning = Get-CimInstance Win32_Process -Filter "Name LIKE 'python%'" -ErrorAction SilentlyContinue |
-                  Where-Object { $_.CommandLine -match "mainclient|quic_client|vio_client" }
+    $gfkRunning = @(Get-GfkProcess)
     if ($gfkRunning) {
         $pids = ($gfkRunning | Select-Object -ExpandProperty ProcessId) -join ", "
         Write-Success "GFK: RUNNING (PIDs: $pids)"
-        Write-Info "  SOCKS5 proxy: 127.0.0.1:14000"
+        Write-Info "  SOCKS5 proxy: 127.0.0.1:$(Get-ProxyPort 'gfk')"
     }
     if (-not $paqetRunning -and -not $gfkRunning) {
         Write-Warn "Status: STOPPED (neither Paqet nor GFK is running)"
@@ -889,9 +1011,9 @@ function Get-ClientStatus {
     Write-Host ""
 }
 
-#═══════════════════════════════════════════════════════════════════════
+#=======================================================================
 # Update Function
-#═══════════════════════════════════════════════════════════════════════
+#=======================================================================
 
 function Get-InstalledPaqetVersion {
     if (Test-Path $PaqetExe) {
@@ -935,7 +1057,7 @@ function Save-PaqetVersion {
 function Update-Paqet {
     Write-Host ""
     Write-Host "  CHECKING FOR UPDATES" -ForegroundColor Cyan
-    Write-Host "  ────────────────────" -ForegroundColor Cyan
+    Write-Host "  --------------------" -ForegroundColor Cyan
     Write-Host ""
 
     # Check if paqet is installed
@@ -947,35 +1069,25 @@ function Update-Paqet {
     # Get installed version
     $installedVersion = Get-InstalledPaqetVersion
     if (-not $installedVersion) {
-        $installedVersion = $PaqetVersion
+        $installedVersion = "unknown"
     }
-
-    # Query GitHub API for latest release
-    Write-Info "Querying GitHub for latest release..."
-    try {
-        $apiUrl = "https://api.github.com/repos/hanselime/paqet/releases/latest"
-        $response = Invoke-RestMethod -Uri $apiUrl -TimeoutSec 30
-        $latestVersion = $response.tag_name
-    } catch {
-        Write-Err "Failed to check for updates: $_"
-        return $false
-    }
+    $latestVersion = $PaqetVersion
 
     # Show version info
     Write-Host ""
     Write-Host "  Installed version:  $installedVersion" -ForegroundColor White
-    Write-Host "  Latest version:     $latestVersion" -ForegroundColor White
+    Write-Host "  Tested version:     $latestVersion" -ForegroundColor White
     Write-Host ""
 
     # Compare versions
     if ($installedVersion -eq $latestVersion) {
-        Write-Success "You are already on the latest version!"
+        Write-Success "You already have the tested version. Newer paqet versions come with script updates."
         return $true
     }
 
     # Confirm update
-    Write-Host "  A new version is available!" -ForegroundColor Yellow
-    $confirm = Read-Host "  Update to $latestVersion? [y/N]"
+    Write-Host "  The server and all clients must run the same paqet version. Update them together." -ForegroundColor Yellow
+    $confirm = Read-Host "  Update to ${latestVersion}? [y/N]"
     if ($confirm -notmatch "^[Yy]") {
         Write-Info "Update cancelled"
         return $false
@@ -996,7 +1108,7 @@ function Update-Paqet {
 
     Write-Info "Downloading paqet $latestVersion..."
     try {
-        Invoke-WebRequest -Uri $zipUrl -OutFile $zipFile -TimeoutSec 120
+        Invoke-WebRequest -Uri $zipUrl -OutFile $zipFile -TimeoutSec 120 -UseBasicParsing
     } catch {
         Write-Err "Download failed: $_"
         return $false
@@ -1097,23 +1209,18 @@ function Test-ServerConnection {
             Write-Err "GFK config not found. Configure first (option 3)."
             return
         }
-        $serverIP = ""
-        Get-Content "$GfkDir\parameters.py" -ErrorAction SilentlyContinue | ForEach-Object {
-            if ($_ -match '(?:vps_ip|REMOTE_HOST)\s*=\s*["'']?([0-9a-zA-Z\.\-]+)["'']?') {
-                $serverIP = $Matches[1]
-            }
-        }
+        $serverIP = (Get-GfkParams).Server
         if (-not $serverIP) {
             Write-Err "Could not read server IP from parameters.py"
             return
         }
-        Write-Info "Testing basic TCP reachability to GFK server ($serverIP:443)..."
+        Write-Info "Testing basic TCP reachability to GFK server (${serverIP}:443)..."
         try {
             $tcp = Test-NetConnection -ComputerName $serverIP -Port 443 -WarningAction SilentlyContinue
             if ($tcp.TcpTestSucceeded) {
-                Write-Success "TCP connection to $serverIP:443 succeeded!"
+                Write-Success "TCP connection to ${serverIP}:443 succeeded!"
             } else {
-                Write-Err "TCP connection to $serverIP:443 failed. Server or port may be blocked/offline."
+                Write-Err "TCP connection to ${serverIP}:443 failed. Server or port may be blocked/offline."
             }
         } catch {
             Write-Err "Connection test failed: $_"
@@ -1129,8 +1236,12 @@ function Test-ProxyRouting {
     Write-Host "===============================================" -ForegroundColor Cyan
     Write-Host ""
     $backend = Get-InstalledBackend
-    $socksPort = if ($backend -eq "gfk") { "14000" } else { "1080" }
-    
+    $socksPort = Get-ProxyPort $backend
+    if ($backend -eq "paqet" -and (Get-Setting -Key "ROUTING_MODE") -eq "forward") {
+        Write-Warn "Port forwarding mode has no SOCKS5 proxy to test."
+        return
+    }
+
     Write-Info "1. Checking Direct Public IP (ISP)..."
     try {
         $directIP = (Invoke-RestMethod -Uri "https://api.ipify.org" -TimeoutSec 5 -ErrorAction Stop)
@@ -1160,7 +1271,7 @@ function Test-ProxyRouting {
         Write-Host ""
         Write-Info "3. Checking DNS Resolution via Proxy Tunnel..."
         try {
-            $dnsJson = (& curl.exe -s --max-time 8 --socks5-hostname "127.0.0.1:$socksPort" "https://edns.ip-api.com/json") | ConvertFrom-Json
+            $dnsJson = (& curl.exe -s -L --max-time 8 --socks5-hostname "127.0.0.1:$socksPort" "https://edns.ip-api.com/json") | ConvertFrom-Json
             if ($dnsJson.dns.ip) {
                 Write-Host "   DNS Resolver IP: " -NoNewline; Write-Host "$($dnsJson.dns.ip)" -ForegroundColor Green
                 Write-Success "No DNS leaks detected via socks5-hostname resolution!"
@@ -1181,8 +1292,12 @@ function Test-ServerSpeed {
     Write-Host "===============================================" -ForegroundColor Cyan
     Write-Host ""
     $backend = Get-InstalledBackend
-    $socksPort = if ($backend -eq "gfk") { "14000" } else { "1080" }
-    
+    $socksPort = Get-ProxyPort $backend
+    if ($backend -eq "paqet" -and (Get-Setting -Key "ROUTING_MODE") -eq "forward") {
+        Write-Warn "Port forwarding mode has no SOCKS5 proxy to test."
+        return
+    }
+
     Write-Info "Testing download speed over proxy tunnel (127.0.0.1:$socksPort)..."
     if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
         try {
@@ -1194,6 +1309,10 @@ function Test-ServerSpeed {
         Write-Warn "curl.exe not found. Cannot perform speed test."
     }
     Write-Host ""
+}
+
+function Show-MtuNote {
+    Write-Info "The MTU limits only what this PC sends. If you need a lower MTU, set it on the server too."
 }
 
 function Manage-ConfigString {
@@ -1213,7 +1332,7 @@ function Manage-ConfigString {
             if (-not (Test-Path $ConfigFile)) { Write-Err "Config file not found."; return }
             $content = Get-Content $ConfigFile -Raw
             $server = ""; $key = ""
-            if ($content -match 'server:\s*["'']?([^"''\s]+)["'']?') { $server = $Matches[1] }
+            if ($content -match 'server:\s*addr:\s*["'']?([^"''\s]+)["'']?') { $server = $Matches[1] }
             if ($content -match 'key:\s*["'']?([^"''\s]+)["'']?') { $key = $Matches[1] }
             if (-not $server -or -not $key) { Write-Err "Could not parse server/key from config."; return }
             $rmode = Get-Setting -Key "ROUTING_MODE" -DefaultValue "socks5"
@@ -1222,7 +1341,7 @@ function Manage-ConfigString {
             $prof = Get-Setting -Key "KCP_PROFILE" -DefaultValue "standard"
             $mtu = Get-Setting -Key "KCP_MTU" -DefaultValue ""
             if (-not $mtu -and $content -match 'mtu:\s*(\d+)') { $mtu = $Matches[1] }
-            if (-not $mtu) { $mtu = "1350" }
+            if (-not $mtu) { $mtu = "1200" }
             $ip = $server; $port = "8443"
             if ($server -match '^([0-9a-zA-Z\.\-_]+|\[[0-9a-fA-F:]+\]):([0-9]+)$') {
                 $ip = $Matches[1]; $port = $Matches[2]
@@ -1232,15 +1351,14 @@ function Manage-ConfigString {
             $b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($raw))
             Write-Host "  Shareable Paqet String (v2 format):" -ForegroundColor White
             Write-Host "  paqet://$b64" -ForegroundColor Green
+            Write-Host "  paqet version: $(Get-InstalledPaqetVersion) (server and all clients must run the same version)"
         } elseif ($backend -eq "gfk") {
             if (-not (Test-Path "$GfkDir\parameters.py")) { Write-Err "GFK config not found."; return }
-            $server = ""; $auth = ""
-            Get-Content "$GfkDir\parameters.py" -ErrorAction SilentlyContinue | ForEach-Object {
-                if ($_ -match '(?:vps_ip|REMOTE_HOST)\s*=\s*["'']?([0-9a-zA-Z\.\-]+)["'']?') { $server = $Matches[1] }
-                if ($_ -match '(?:quic_auth_code|AUTH_CODE)\s*=\s*b?["'']([^"'']+)["'']') { $auth = $Matches[1] }
-            }
-            if (-not $server -or -not $auth) { Write-Err "Could not parse server/auth from GFK config."; return }
-            $raw = "gfk|$server|$auth|14000:443|14000"
+            $p = Get-GfkParams
+            if (-not $p.Server -or -not $p.Auth) { Write-Err "Could not parse server/auth from GFK config."; return }
+            $raw = "gfk|$($p.Server)|$($p.Auth)|$($p.Mappings)|$($p.Socks)"
+            $extra = "$($p.VioPort)|$($p.QuicPort)|$($p.TcpFlags)|$($p.Mtu)"
+            if ($extra -cne "45000|25000|AP|1200") { $raw += "|$extra" }
             $b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($raw))
             Write-Host "  Shareable GFK String:" -ForegroundColor White
             Write-Host "  gfk://$b64" -ForegroundColor Green
@@ -1250,8 +1368,9 @@ function Manage-ConfigString {
     } elseif ($opt -eq "2") {
         $str = Read-Host "  Paste config string (paqet://... or gfk://...)"
         if (-not $str) { return }
+        $str = $str.Trim()
         if ($str -match '^paqet://(.+)$') {
-            $b64 = $Matches[1].Trim() -replace '-', '+' -replace '_', '/'
+            $b64 = $Matches[1] -replace '\s', '' -replace '-', '+' -replace '_', '/'
             switch ($b64.Length % 4) { 2 { $b64 += "==" } 3 { $b64 += "=" } }
             try {
                 $decoded = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b64))
@@ -1266,7 +1385,7 @@ function Manage-ConfigString {
                 $fport = if ($parts.Length -gt 5 -and $parts[5]) { $parts[5] } else { "14000" }
                 $ftgt = if ($parts.Length -gt 6 -and $parts[6]) { $parts[6] } else { "127.0.0.1:80" }
                 $prof = if ($parts.Length -gt 7 -and $parts[7]) { $parts[7] } else { "standard" }
-                $mtu = if ($parts.Length -gt 8 -and $parts[8]) { $parts[8] } else { "1350" }
+                $mtu = if ($parts.Length -gt 8 -and $parts[8]) { $parts[8] } else { "0" }
             } else {
                 # 9-part or 10-part separate format: paqet|IP|PORT|KEY|SOCKS|RMODE|FPORT|FTGT|PROF|MTU
                 $server = "$($parts[1]):$($parts[2])"; $key = $parts[3]
@@ -1275,31 +1394,26 @@ function Manage-ConfigString {
                 $fport = if ($parts.Length -gt 6 -and $parts[6]) { $parts[6] } else { "14000" }
                 $ftgt = if ($parts.Length -gt 7 -and $parts[7]) { $parts[7] } else { "127.0.0.1:80" }
                 $prof = if ($parts.Length -gt 8 -and $parts[8]) { $parts[8] } else { "standard" }
-                $mtu = if ($parts.Length -gt 9 -and $parts[9]) { $parts[9] } else { "1350" }
+                $mtu = if ($parts.Length -gt 9 -and $parts[9]) { $parts[9] } else { "0" }
             }
 
             Write-Info "Importing Paqet config ($server)..."
+            if (-not $key) { Write-Err "The string has no key."; return }
+            if ($mtu -ne "0" -and ($mtu -notmatch '^[0-9]{3,4}$' -or [int]$mtu -lt 500 -or [int]$mtu -gt 1500)) { Write-Err "Invalid MTU '$mtu' in the string."; return }
+            $savedMtu = Get-Setting -Key "KCP_MTU"
+            if ($savedMtu -match '^[0-9]{3,4}$' -and [int]$savedMtu -ge 500 -and [int]$savedMtu -lt [int]$mtu) {
+                Write-Info "Keeping the lower local MTU ($savedMtu) instead of the imported one ($mtu)."
+                $mtu = $savedMtu
+            }
             if (-not (Test-Path $InstallDir)) { New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null }
-            Save-Settings -Backend "paqet" -ServerAddr $server -SocksPort $socks -RoutingMode $rmode -ForwardPort $fport -ForwardTarget $ftgt -KcpProfile $prof
-            $existing = @{}
-            if (Test-Path "$InstallDir\settings.conf") {
-                Get-Content "$InstallDir\settings.conf" -ErrorAction SilentlyContinue | ForEach-Object {
-                    if ($_ -match '^([^=]+)=(.*)$') { $existing[$Matches[1]] = ($Matches[2] -replace '^"|"$','' -replace "^'|'$",'') }
-                }
+            if (New-PaqetConfig -Server $server -SecretKey $key -RoutingMode $rmode -SocksPort $socks -ForwardPort $fport -ForwardTarget $ftgt -KcpProfile $prof -KcpMtu $mtu) {
+                Write-Success "Paqet config imported (MTU $(Get-Setting -Key 'KCP_MTU')). Starting..."
+                Write-Info "The server must run paqet $PaqetVersion too."
+                Show-MtuNote
+                Start-Paqet
             }
-            if ($existing.ContainsKey("KCP_MTU") -and [int]$existing["KCP_MTU"] -gt 0 -and [int]$existing["KCP_MTU"] -lt [int]$mtu) {
-                Write-Info "Preserving local lower MTU ($($existing['KCP_MTU'])) over imported server MTU ($mtu) to prevent local link overflow."
-                $mtu = $existing["KCP_MTU"]
-            }
-            $existing["KCP_MTU"] = $mtu
-            $lines = @()
-            foreach ($k in $existing.Keys) { $lines += "$k=`"$($existing[$k])`"" }
-            [System.IO.File]::WriteAllLines("$InstallDir\settings.conf", $lines)
-            New-PaqetConfig -Server $server -SecretKey $key -RoutingMode $rmode -SocksPort $socks -ForwardPort $fport -ForwardTarget $ftgt -KcpProfile $prof -KcpMtu [int]$mtu | Out-Null
-            Write-Success "Paqet config imported & MTU synchronized ($mtu)! Starting service..."
-            Start-Paqet
         } elseif ($str -match '^gfk://(.+)$') {
-            $b64 = $Matches[1].Trim() -replace '-', '+' -replace '_', '/'
+            $b64 = $Matches[1] -replace '\s', '' -replace '-', '+' -replace '_', '/'
             switch ($b64.Length % 4) { 2 { $b64 += "==" } 3 { $b64 += "=" } }
             try {
                 $decoded = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b64))
@@ -1307,9 +1421,23 @@ function Manage-ConfigString {
             $parts = $decoded -split '\|'
             if ($parts.Length -lt 3 -or $parts[0] -ne "gfk") { Write-Err "Invalid gfk string."; return }
             $server = $parts[1]; $auth = $parts[2]
+            if (-not $server -or -not $auth) { Write-Err "Invalid gfk string."; return }
+            # gfk|IP|AUTH|MAPPINGS|SOCKSPORT[|VIOPORT|QUICPORT|TCPFLAGS|MTU]
+            $map = if ($parts.Length -gt 3 -and $parts[3]) { $parts[3] } else { "14000:443" }
+            $socks = if ($parts.Length -gt 4) { $parts[4] } else { "" }
+            $vio = if ($parts.Length -gt 5 -and $parts[5]) { $parts[5] } else { "45000" }
+            $quic = if ($parts.Length -gt 6 -and $parts[6]) { $parts[6] } else { "25000" }
+            $flags = if ($parts.Length -gt 7 -and $parts[7]) { $parts[7] } else { "AP" }
+            $mtu = if ($parts.Length -gt 8 -and $parts[8]) { $parts[8] } else { "1200" }
+            if ($socks -and -not (Test-ValidPort $socks)) { Write-Err "Invalid SOCKS port '$socks' in the string."; return }
+            # The first mapping is SOCKS5 when an old string names a port without a mapping
+            if ($socks -and (",$map," -notlike "*,${socks}:*")) { $socks = $map.Split(':')[0] }
+            # A value below 1200 is raised to 1200 in New-GfkConfig
+            if ($mtu -notmatch '^[0-9]{3,4}$' -or [int]$mtu -gt 1500) { Write-Err "Invalid MTU '$mtu' in the string."; return }
             Write-Info "Importing GFK config ($server)..."
-            if (New-GfkConfig -ServerIP $server -AuthCode $auth -SocksPort "14000" -TcpFlags "") {
+            if (New-GfkConfig -ServerIP $server -AuthCode $auth -PortMappings $map -SocksPort $socks -VioPort $vio -QuicPort $quic -TcpFlags $flags -Mtu $mtu) {
                 Write-Success "GFK config imported! Starting service..."
+                Show-MtuNote
                 Start-Gfk
             }
         } else {
@@ -1340,28 +1468,43 @@ function Clear-SystemCache {
     Write-Host ""
 }
 
-#═══════════════════════════════════════════════════════════════════════
-# Paqet v1.1.0 Performance Tuning, Watchdog & Shortcuts
-#═══════════════════════════════════════════════════════════════════════
+#=======================================================================
+# Paqet v1.1.1 Performance Tuning, Watchdog & Shortcuts
+#=======================================================================
 
+# Write the saved settings to the config of the active backend. Returns $true if there was a config to update.
 function Apply-ClientConfig {
+    param([switch]$NewMtu)  # the saved MTU was just changed (GFK keeps its own MTU otherwise)
     $backend = Get-InstalledBackend
+    $savedMtu = Get-Setting -Key "KCP_MTU"
+    if ($savedMtu -notmatch '^[0-9]{3,4}$') { $savedMtu = "0" }
     if ($backend -eq "paqet") {
         $server = Get-Setting -Key "SERVER_ADDR"
-        $key = ""
+        $key = ""; $localFlag = "PA"; $remoteFlag = "PA"
         if (Test-Path $ConfigFile) {
             $content = Get-Content $ConfigFile -Raw
+            if ($content -match 'server:\s*addr:\s*["'']?([^"''\s]+)["'']?') { $server = $Matches[1] }
             if ($content -match 'key:\s*["'']?([^"''\s]+)["'']?') { $key = $Matches[1] }
+            if ($content -match 'local_flag:\s*\[([^\]]+)\]') { $localFlag = $Matches[1] -replace '["\s]', '' }
+            if ($content -match 'remote_flag:\s*\[([^\]]+)\]') { $remoteFlag = $Matches[1] -replace '["\s]', '' }
         }
-        if (-not $server -or -not $key) { return }
-        $rmode = Get-Setting -Key "ROUTING_MODE" -DefaultValue "socks5"
-        $socks = Get-Setting -Key "SOCKS_PORT" -DefaultValue "1080"
-        $fport = Get-Setting -Key "FORWARD_PORT" -DefaultValue "14000"
-        $ftgt = Get-Setting -Key "FORWARD_TARGET" -DefaultValue "127.0.0.1:80"
-        $prof = Get-Setting -Key "KCP_PROFILE" -DefaultValue "standard"
-        $mtu = [int](Get-Setting -Key "KCP_MTU" -DefaultValue "1350")
-        New-PaqetConfig -Server $server -SecretKey $key -RoutingMode $rmode -SocksPort $socks -ForwardPort $fport -ForwardTarget $ftgt -KcpProfile $prof -KcpMtu $mtu | Out-Null
+        if ($server -and $key) {
+            $rmode = Get-Setting -Key "ROUTING_MODE" -DefaultValue "socks5"
+            $socks = Get-Setting -Key "SOCKS_PORT" -DefaultValue "1080"
+            $fport = Get-Setting -Key "FORWARD_PORT" -DefaultValue "14000"
+            $ftgt = Get-Setting -Key "FORWARD_TARGET" -DefaultValue "127.0.0.1:80"
+            $prof = Get-Setting -Key "KCP_PROFILE" -DefaultValue "standard"
+            return (New-PaqetConfig -Server $server -SecretKey $key -TcpLocalFlag $localFlag -TcpRemoteFlag $remoteFlag -RoutingMode $rmode -SocksPort $socks -ForwardPort $fport -ForwardTarget $ftgt -KcpProfile $prof -KcpMtu $savedMtu)
+        }
+    } elseif ($backend -eq "gfk") {
+        $p = Get-GfkParams
+        if ($p) {
+            if (-not $NewMtu -or $savedMtu -eq "0") { $savedMtu = $p.Mtu }
+            return (New-GfkConfig -ServerIP $p.Server -AuthCode $p.Auth -PortMappings $p.Mappings -SocksPort $p.Socks -VioPort $p.VioPort -QuicPort $p.QuicPort -TcpFlags $p.TcpFlags -Mtu $savedMtu)
+        }
     }
+    Write-Warn "The client is not configured yet. Your choice is saved."
+    return $false
 }
 
 function Restart-ClientService {
@@ -1379,57 +1522,34 @@ function Select-PerformanceProfile {
     Write-Host "====================================================================" -ForegroundColor Cyan
     Write-Host "  Note: Select a profile that matches your network link quality."
     Write-Host ""
-    Write-Host "  1) Standard / Balanced [DEFAULT - conn: 2, mtu: 1350]"
-    Write-Host "     • Smart default for general internet uplinks and everyday usage."
+    Write-Host "  1) Standard / Balanced [DEFAULT - conn: 2, mtu: 1200]"
+    Write-Host "     * Smart default for general internet uplinks and everyday usage."
     Write-Host ""
-    Write-Host "  2) High-Loss / Restricted Uplink [conn: 4, wnd: 1024, mtu: 1300]"
-    Write-Host "     • Optimized for restricted networks, severe packet loss, or heavy DPI."
+    Write-Host "  2) High-Loss / Restricted Uplink [conn: 4, wnd: 1024, mtu: 1200]"
+    Write-Host "     * Optimized for restricted networks, severe packet loss, or heavy DPI."
     Write-Host ""
-    Write-Host "  3) High-Throughput / CDN Tunnel [conn: 8, wnd: 2048, sockbuf: 8MB]"
-    Write-Host "     • Maximized concurrency for multi-layer CDN routing or Gigabit fiber."
+    Write-Host "  3) High-Throughput / CDN Tunnel [conn: 8, wnd: 2048, mtu: 1350, sockbuf: 8MB]"
+    Write-Host "     * Maximized concurrency for multi-layer CDN routing or Gigabit fiber."
     Write-Host ""
-    Write-Host "  4) Low-Latency / Gaming & VOIP [conn: 2, mtu: 1200, nodelay: 1]"
-    Write-Host "     • Ultra-fast response times for real-time applications."
+    Write-Host "  4) Low-Latency / Gaming & VOIP [conn: 2, wnd: 512, mtu: 1200, mode: fast3]"
+    Write-Host "     * Ultra-fast response times for real-time applications."
     Write-Host "====================================================================" -ForegroundColor Cyan
     Write-Host ""
     $pChoice = Read-Host "  Select Profile [1-4, default: 1]"
-    if (-not $pChoice) { $pChoice = "1" }
-    $profile = "standard"; $conn = "2"; $mtu = "1350"; $sndwnd = "1024"; $rcvwnd = "1024"
-    $nodelay = "0"; $interval = "20"; $resend = "2"; $nocongestion = "0"; $sockbuf = "4194304"; $smuxbuf = "4194304"
+    $profile = "standard"
     switch ($pChoice) {
-        "2" {
-            $profile = "highloss"; $conn = "4"; $mtu = "1300"; $sndwnd = "1024"; $rcvwnd = "1024"
-            $nodelay = "0"; $interval = "20"; $resend = "2"; $nocongestion = "0"; $sockbuf = "4194304"; $smuxbuf = "4194304"
-        }
-        "3" {
-            $profile = "cdntunnel"; $conn = "8"; $mtu = "1400"; $sndwnd = "2048"; $rcvwnd = "2048"
-            $nodelay = "0"; $interval = "20"; $resend = "2"; $nocongestion = "0"; $sockbuf = "8388608"; $smuxbuf = "8388608"
-        }
-        "4" {
-            $profile = "gaming"; $conn = "2"; $mtu = "1200"; $sndwnd = "512"; $rcvwnd = "512"
-            $nodelay = "1"; $interval = "10"; $resend = "2"; $nocongestion = "1"; $sockbuf = "4194304"; $smuxbuf = "4194304"
-        }
+        "2" { $profile = "highloss" }
+        "3" { $profile = "cdntunnel" }
+        "4" { $profile = "gaming" }
     }
-    Save-Settings -Backend (Get-InstalledBackend) -KcpProfile $profile
-    $existing = @{}
-    if (Test-Path $SettingsFile) {
-        Get-Content $SettingsFile -ErrorAction SilentlyContinue | ForEach-Object {
-            if ($_ -match '^([^=]+)=(.*)$') { $existing[$Matches[1]] = ($Matches[2] -replace '^"|"$','' -replace "^'|'$",'') }
-        }
-    }
-    $existing["KCP_PROFILE"] = $profile; $existing["KCP_CONN"] = $conn; $existing["KCP_MTU"] = $mtu
-    $existing["KCP_SNDWND"] = $sndwnd; $existing["KCP_RCVWND"] = $rcvwnd; $existing["KCP_NODELAY"] = $nodelay
-    $existing["KCP_INTERVAL"] = $interval; $existing["KCP_RESEND"] = $resend; $existing["KCP_NOCONGESTION"] = $nocongestion
-    $existing["KCP_SOCKBUF"] = $sockbuf; $existing["KCP_SMUXBUF"] = $smuxbuf
-    $lines = @()
-    foreach ($key in $existing.Keys) { $lines += "$key=`"$($existing[$key])`"" }
-    [System.IO.File]::WriteAllLines($SettingsFile, $lines)
+    Save-Settings -Backend (Get-InstalledBackend) -KcpProfile $profile -KcpMtu (Get-KcpProfile $profile).Mtu
     Write-Info "Performance Profile set to: $profile"
 }
 
 function Find-OptimalMtu {
     Write-Info "Running Smart MTU Auto-Discovery..."
-    $server = Get-Setting -Key "SERVER_ADDR" -DefaultValue "8.8.8.8"
+    $server = Get-Setting -Key "SERVER_ADDR"
+    if ((Get-InstalledBackend) -eq "gfk") { $server = (Get-GfkParams).Server }
     $target = ($server -split ':')[0]
     if (-not $target -or $target -eq "0.0.0.0" -or $target -eq "127.0.0.1" -or $target -eq "localhost") { $target = "8.8.8.8" }
     Write-Info "  Testing path MTU to $target..."
@@ -1446,24 +1566,17 @@ function Find-OptimalMtu {
     }
     Write-Host ""
     if ($found -eq 0) {
-        Write-Warn "ICMP ping blocked by network or firewall. Defaulting to safe MTU: 1350"
-        $found = 1350
+        Write-Warn "ICMP ping blocked by network or firewall. Using the safe MTU: 1200"
+        $found = 1200
     } else {
         Write-Host "  Physical path MTU detected: " -NoNewline; Write-Host "$found" -ForegroundColor Green
-        if ($found -gt 150) { $found = $found - 150 } else { $found = 1350 }
+        $found = $found - 150
         Write-Host "  Applying Safe Tunnel MTU:   " -NoNewline; Write-Host "$found" -ForegroundColor Cyan
     }
     Write-Host "  (Reserved 150 bytes for KCP/AEAD encapsulation overhead to prevent 'Message too large' errors)" -ForegroundColor DarkGray
-    $existing = @{}
-    if (Test-Path $SettingsFile) {
-        Get-Content $SettingsFile -ErrorAction SilentlyContinue | ForEach-Object {
-            if ($_ -match '^([^=]+)=(.*)$') { $existing[$Matches[1]] = ($Matches[2] -replace '^"|"$','' -replace "^'|'$",'') }
-        }
-    }
-    $existing["KCP_MTU"] = "$found"
-    $lines = @()
-    foreach ($key in $existing.Keys) { $lines += "$key=`"$($existing[$key])`"" }
-    [System.IO.File]::WriteAllLines($SettingsFile, $lines)
+    if ((Get-InstalledBackend) -eq "gfk" -and $found -lt 1200) { Write-Warn "GFK cannot use an MTU below 1200. It will use 1200." }
+    Save-Settings -Backend (Get-InstalledBackend) -KcpMtu "$found"
+    Show-MtuNote
 }
 
 function Toggle-WindowsTurbo {
@@ -1502,18 +1615,37 @@ function Toggle-Watchdog {
             Write-Warn "No backend installed. Cannot enable watchdog."
             return
         }
+        if (-not $PSScriptRoot) {
+            Write-Err "The watchdog needs this script on disk. Download the ZIP from GitHub and run it from there."
+            return
+        }
+        if ($backend -eq "gfk") {
+            $python = Get-PythonCmd
+            if (-not $python) { Write-Err "Python 3.10+ not found"; return }
+            $pythonExe = & $python -c "import sys; print(sys.executable)"
+            Save-Settings -PythonExe $pythonExe
+        }
         $scriptPath = "$PSScriptRoot\paqet-client.ps1"
         $action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-WindowStyle Hidden -ExecutionPolicy Bypass -File `"$scriptPath`" -WatchdogCheck"
-        $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 1) -RepetitionDuration ([TimeSpan]::MaxValue)
-        $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
-        Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings -User "NT AUTHORITY\SYSTEM" -RunLevel Highest -Force 2>$null | Out-Null
-        
+        $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 1)
+        $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit ([TimeSpan]::Zero)
+        try {
+            Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings -User "NT AUTHORITY\SYSTEM" -RunLevel Highest -Force -ErrorAction Stop | Out-Null
+        } catch {
+            Write-Err "Could not create the scheduled task: $_"
+            return
+        }
+
         Save-Settings -Backend $backend -WatchdogEnabled "true"
-        Write-Host "  Watchdog enabled! Windows will check health and auto-reconnect every 1m." -ForegroundColor Green
+        Write-Host "  Watchdog enabled! Every minute Windows restarts the client if it is not running." -ForegroundColor Green
     }
 }
 
 function New-DesktopShortcut {
+    if (-not $PSScriptRoot) {
+        Write-Err "The shortcut needs this script on disk. Download the ZIP from GitHub and run it from there."
+        return
+    }
     Write-Info "Creating Desktop Shortcut..."
     $desktopPath = [Environment]::GetFolderPath("Desktop")
     $shortcutPath = "$desktopPath\Paqet Client.lnk"
@@ -1523,7 +1655,7 @@ function New-DesktopShortcut {
     $shortcut = $WshShell.CreateShortcut($shortcutPath)
     $shortcut.TargetPath = $batPath
     $shortcut.WorkingDirectory = $PSScriptRoot
-    $shortcut.Description = "Paqet/GFK Client Manager (v1.1.0)"
+    $shortcut.Description = "Paqet/GFK Client Manager (v1.1.1)"
     $shortcut.Save()
     Write-Host "  Desktop shortcut created at: $shortcutPath" -ForegroundColor Green
 }
@@ -1533,12 +1665,13 @@ function Show-TuningMenu {
         $profile = Get-Setting -Key "KCP_PROFILE" -DefaultValue "standard"
         $turbo = Get-Setting -Key "TURBO_ENABLED" -DefaultValue "false"
         $watchdog = Get-Setting -Key "WATCHDOG_ENABLED" -DefaultValue "false"
-        $mtu = Get-Setting -Key "KCP_MTU" -DefaultValue "1350"
-        $conn = Get-Setting -Key "KCP_CONN" -DefaultValue "2"
+        $mtu = Get-Setting -Key "KCP_MTU" -DefaultValue "1200"
+        $kcp = Get-KcpProfile $profile
+        $conn = if ($kcp) { $kcp.Conn } else { "?" }
 
         Write-Host ""
         Write-Host "===============================================" -ForegroundColor Cyan
-        Write-Host "  PERFORMANCE & SUPERCHARGING MENU (v1.1.0)" -ForegroundColor Cyan
+        Write-Host "  PERFORMANCE & SUPERCHARGING MENU (v1.1.1)" -ForegroundColor Cyan
         Write-Host "===============================================" -ForegroundColor Cyan
         Write-Host ""
         Write-Host "  Current Profile : " -NoNewline; Write-Host "$profile" -ForegroundColor Green -NoNewline; Write-Host " (conn: $conn, mtu: $mtu)"
@@ -1554,11 +1687,11 @@ function Show-TuningMenu {
         Write-Host ""
         $choice = Read-Host "  Select option [1-5/0]"
         switch ($choice) {
-            "1" { Select-PerformanceProfile; Apply-ClientConfig; Restart-ClientService; Write-Info "Profile applied and client restarted!" }
-            "2" { Find-OptimalMtu; Apply-ClientConfig; Restart-ClientService; Write-Info "Optimal MTU applied and client restarted!" }
+            "1" { Select-PerformanceProfile; if (Apply-ClientConfig -NewMtu) { Restart-ClientService } }
+            "2" { Find-OptimalMtu; if (Apply-ClientConfig -NewMtu) { Restart-ClientService } }
             "3" { Toggle-WindowsTurbo }
             "4" { Toggle-Watchdog }
-            "5" { Apply-ClientConfig; Restart-ClientService }
+            "5" { if (Apply-ClientConfig) { Restart-ClientService } }
             "0" { return }
             default { Write-Warn "Invalid option" }
         }
@@ -1589,29 +1722,35 @@ function Show-ShortcutAndWatchdogMenu {
     }
 }
 
-#═══════════════════════════════════════════════════════════════════════
+#=======================================================================
 # Interactive Menu
-#═══════════════════════════════════════════════════════════════════════
+#=======================================================================
 
 function Show-Menu {
     param([string]$InitBackend = "")
 
     # Use passed backend parameter, or detect if not specified
     $backend = if ($InitBackend) { $InitBackend } else { Get-InstalledBackend }
+    # The other menus read the backend from the settings file
+    if ($InitBackend -and (Test-Path $SettingsFile)) { Save-Settings -Backend $InitBackend }
 
     while ($true) {
         Write-Host ""
         Write-Host "===============================================" -ForegroundColor Cyan
-        Write-Host "  PAQET/GFK CLIENT MANAGER (v1.1.0)" -ForegroundColor Cyan
+        Write-Host "  PAQET/GFK CLIENT MANAGER (v1.1.1)" -ForegroundColor Cyan
         Write-Host "===============================================" -ForegroundColor Cyan
         Write-Host ""
         if ($backend) {
             Write-Host "  Active backend: " -NoNewline
             Write-Host "$backend" -ForegroundColor Green
             if ($backend -eq "paqet") {
-                Write-Host "  Proxy: 127.0.0.1:1080 (SOCKS5)" -ForegroundColor DarkGray
+                if ((Get-Setting -Key "ROUTING_MODE") -eq "forward") {
+                    Write-Host "  Forwarding port $(Get-Setting -Key "FORWARD_PORT") to $(Get-Setting -Key "FORWARD_TARGET")" -ForegroundColor DarkGray
+                } else {
+                    Write-Host "  Proxy: 127.0.0.1:$(Get-ProxyPort 'paqet') (SOCKS5)" -ForegroundColor DarkGray
+                }
             } else {
-                Write-Host "  Proxy: 127.0.0.1:14000 (SOCKS5 via tunnel)" -ForegroundColor DarkGray
+                Write-Host "  Proxy: 127.0.0.1:$(Get-ProxyPort 'gfk') (SOCKS5 via tunnel)" -ForegroundColor DarkGray
             }
         } else {
             Write-Host "  No backend installed yet" -ForegroundColor Yellow
@@ -1630,7 +1769,7 @@ function Show-Menu {
         Write-Host "  11. Speed & Bandwidth Test"
         Write-Host "  12. Export / Import Config String"
         Write-Host "  13. System Cleanup & Cache Flush"
-        Write-Host "  14. Performance & KCP Tuning Menu (v1.1.0)" -ForegroundColor Green
+        Write-Host "  14. Performance & KCP Tuning Menu (v1.1.1)" -ForegroundColor Green
         Write-Host "  15. Desktop Shortcut & Auto-Reconnect Setup" -ForegroundColor Green
         Write-Host "  0. Exit"
         Write-Host ""
@@ -1676,12 +1815,12 @@ function Show-Menu {
                         Write-Host "  Note: Choose how traffic is handled across your proxy tunnel."
                         Write-Host ""
                         Write-Host "  1) SOCKS5 Proxy Mode [DEFAULT - Recommended for most users]"
-                        Write-Host "     • Creates a standard all-in-one SOCKS5 proxy on port 1080."
-                        Write-Host "     • Best for direct browser browsing, Telegram, and general apps."
+                        Write-Host "     * Creates a standard all-in-one SOCKS5 proxy on port 1080."
+                        Write-Host "     * Best for direct browser browsing, Telegram, and general apps."
                         Write-Host ""
                         Write-Host "  2) Direct Port Forwarding Mode [For advanced server-to-server setups]"
-                        Write-Host "     • Forwards raw TCP/UDP traffic directly without SOCKS5 overhead."
-                        Write-Host "     • Best for connecting backend Xray/sing-box panels or CDN tunnels."
+                        Write-Host "     * Forwards raw TCP/UDP traffic directly without SOCKS5 overhead."
+                        Write-Host "     * Best for connecting backend Xray/sing-box panels or CDN tunnels."
                         Write-Host "====================================================================" -ForegroundColor Cyan
                         Write-Host ""
                         $rChoice = Read-Host "  Select Routing Mode [1-2, default: 1]"
@@ -1721,7 +1860,6 @@ function Show-Menu {
                             } else {
                                 Write-Host "  Your SOCKS5 proxy: 127.0.0.1:$socks" -ForegroundColor Green
                             }
-                            Save-Settings -Backend "paqet" -ServerAddr $server -SocksPort $socks -RoutingMode $rmode -ForwardPort $fport -ForwardTarget $ftgt -KcpProfile $prof
                         }
                     }
                 } else {
@@ -1731,6 +1869,12 @@ function Show-Menu {
                     Write-Host ""
                     $server = Read-Host "  Server IP (e.g., 1.2.3.4)"
                     $auth = Read-Host "  Auth code (from server setup)"
+                    $map = Read-Host "  Port mappings, same as on the server [14000:443]"
+                    if (-not $map) { $map = "14000:443" }
+                    $socks = ""
+                    if ($map -match ",") {
+                        $socks = Read-Host "  Local port of the SOCKS5 mapping [$(Get-GfkSocksPort -Mappings $map)]"
+                    }
 
                     # Advanced options (hidden by default - just press Enter)
                     Write-Host ""
@@ -1741,9 +1885,9 @@ function Show-Menu {
                     if (-not $tcpFlags) { $tcpFlags = "AP" }
 
                     if ($server -and $auth) {
-                        if (New-GfkConfig -ServerIP $server -AuthCode $auth -SocksPort "14000" -TcpFlags $tcpFlags) {
+                        if (New-GfkConfig -ServerIP $server -AuthCode $auth -PortMappings $map -SocksPort $socks -TcpFlags $tcpFlags) {
                             Write-Host ""
-                            Write-Host "  Your SOCKS5 proxy: 127.0.0.1:14000" -ForegroundColor Green
+                            Write-Host "  Your SOCKS5 proxy: 127.0.0.1:$(Get-ProxyPort 'gfk')" -ForegroundColor Green
                         }
                     }
                 }
@@ -1762,11 +1906,11 @@ function Show-Menu {
             "5" { Stop-Client }
             "6" { Get-ClientStatus }
             "7" { Test-ServerConnection }
-            "8" { Update-Paqet }
+            "8" { Update-Paqet | Out-Null }
             "9" { Show-About }
             "10" { Test-ProxyRouting }
             "11" { Test-ServerSpeed }
-            "12" { Manage-ConfigString }
+            "12" { Manage-ConfigString; $backend = Get-InstalledBackend }
             "13" { Clear-SystemCache }
             "14" { Show-TuningMenu }
             "15" { Show-ShortcutAndWatchdogMenu }
@@ -1779,7 +1923,7 @@ function Show-Menu {
 function Show-About {
     Write-Host ""
     Write-Host "===============================================" -ForegroundColor Cyan
-    Write-Host "  HOW IT WORKS (v1.1.0)" -ForegroundColor Cyan
+    Write-Host "  HOW IT WORKS (v1.1.1)" -ForegroundColor Cyan
     Write-Host "===============================================" -ForegroundColor Cyan
     Write-Host ""
     Write-Host "  This tool helps bypass firewall restrictions"
@@ -1805,14 +1949,14 @@ function Show-About {
     Read-Host | Out-Null
 }
 
-#═══════════════════════════════════════════════════════════════════════
+#=======================================================================
 # Main Entry Point
-#═══════════════════════════════════════════════════════════════════════
+#=======================================================================
 
 if (-not (Test-Admin)) {
     Write-Err "Administrator privileges required"
     Write-Info "Right-click PowerShell -> Run as Administrator"
-    exit 1
+    if ($PSCommandPath) { exit 1 } else { return }  # "exit" would close the window after irm | iex
 }
 
 if ($WatchdogCheck) {
@@ -1824,7 +1968,7 @@ if ($WatchdogCheck) {
         $running = Get-Process -Name "paqet_windows_amd64" -ErrorAction SilentlyContinue
         if (-not $running) { Start-Paqet }
     } elseif ($backend -eq "gfk") {
-        $running = Get-Process -Name "python" -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -match "gfk|quic" -or $_.CommandLine -match "gfk|quic" }
+        $running = Get-GfkProcess | Where-Object { $_.CommandLine -match "mainclient" }
         if (-not $running) { Start-Gfk }
     }
     exit 0
@@ -1841,11 +1985,8 @@ switch ($Action.ToLower()) {
     "tune" { Show-TuningMenu }
     "shortcut" { New-DesktopShortcut }
     "install" {
-        if ($Backend -eq "gfk") {
-            Install-Gfk
-        } else {
-            Install-Paqet
-        }
+        $ok = if ($Backend -eq "gfk") { Install-Gfk } else { Install-Paqet }
+        if (-not $ok) { exit 1 }
     }
     "config" {
         if ($Backend -eq "gfk") {
@@ -1853,25 +1994,21 @@ switch ($Action.ToLower()) {
                 Write-Err "Usage: -Action config -ServerAddr [ip] -Key [authcode]"
                 exit 1
             }
-            New-GfkConfig -ServerIP $ServerAddr -AuthCode $Key
+            if (-not (New-GfkConfig -ServerIP $ServerAddr -AuthCode $Key)) { exit 1 }
         } else {
             if (-not $ServerAddr -or -not $Key) {
                 Write-Err "Usage: -Action config -ServerAddr [ip:port] -Key [key]"
                 exit 1
             }
-            New-PaqetConfig -Server $ServerAddr -SecretKey $Key
+            if (-not (New-PaqetConfig -Server $ServerAddr -SecretKey $Key)) { exit 1 }
         }
     }
     "run" {
         if ($ServerAddr -and $Key) {
             if ($Backend -eq "gfk") {
-                Install-Gfk
-                New-GfkConfig -ServerIP $ServerAddr -AuthCode $Key
-                Start-Gfk
+                if ((Install-Gfk) -and (New-GfkConfig -ServerIP $ServerAddr -AuthCode $Key)) { Start-Gfk } else { exit 1 }
             } else {
-                Install-Paqet
-                New-PaqetConfig -Server $ServerAddr -SecretKey $Key
-                Start-Paqet
+                if ((Install-Paqet) -and (New-PaqetConfig -Server $ServerAddr -SecretKey $Key)) { Start-Paqet } else { exit 1 }
             }
         } else {
             if ($Backend -eq "gfk") {

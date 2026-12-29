@@ -1,7 +1,7 @@
 #!/bin/bash
 #
 # ╔═══════════════════════════════════════════════════════════════════╗
-# ║      PAQCTL - Paqet Manager v1.1.0                                ║
+# ║      PAQCTL - Paqet Manager v1.1.1                                ║
 # ║                                                                   ║
 # ║  One-click setup for Paqet raw-socket proxy                       ║
 # ║                                                                   ║
@@ -21,32 +21,20 @@
 # Or: wget paqctl.sh && sudo bash paqctl.sh
 #
 
-set -eo pipefail
-export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
-
 # Require bash
 if [ -z "$BASH_VERSION" ]; then
     echo "Error: This script requires bash. Please run with: bash $0"
     exit 1
 fi
 
-VERSION="1.1.0"
+set -eo pipefail
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 
-# Pinned versions for stability (update these after testing new releases)
-PAQET_VERSION_PINNED="v1.0.0-alpha.20"
-XRAY_VERSION_PINNED="v26.2.4"
-GFK_VERSION_PINNED="v1.0.0"
+# This installer only prepares the system and writes the management script (/usr/local/bin/paqctl).
+# The setup questions, downloads and services are in the management script below.
+VERSION="1.1.1"
 
-PAQET_REPO="hanselime/paqet"
-PAQET_API_URL="https://api.github.com/repos/${PAQET_REPO}/releases/latest"
 INSTALL_DIR="${INSTALL_DIR:-/opt/paqctl}"
-BACKUP_DIR="$INSTALL_DIR/backups"
-GFK_REPO="SamNet-dev/paqctl"
-GFK_BRANCH="main"
-GFK_RAW_URL="https://raw.githubusercontent.com/${GFK_REPO}/${GFK_BRANCH}/gfk"
-GFK_DIR="$INSTALL_DIR/gfk"
-MICROSOCKS_REPO="rofl0r/microsocks"
-BACKEND="${BACKEND:-paqet}"
 
 # Colors
 RED='\033[0;31m'
@@ -54,9 +42,6 @@ GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 BLUE='\033[0;34m'
 CYAN='\033[0;36m'
-MAGENTA='\033[0;35m'
-BOLD='\033[1m'
-DIM='\033[2m'
 NC='\033[0m'
 
 #═══════════════════════════════════════════════════════════════════════
@@ -66,27 +51,16 @@ NC='\033[0m'
 print_header() {
     echo -e "${CYAN}"
     echo "╔════════════════════════════════════════════════════════════════╗"
-    echo "║                  PAQCTL - Paqet Manager v${VERSION}                   ║"
+    echo "║                  PAQCTL - Paqet Manager v${VERSION}                 ║"
     echo "║        Raw-socket encrypted proxy - bypass firewalls           ║"
     echo "╚════════════════════════════════════════════════════════════════╝"
     echo -e "${NC}"
 }
 
-log_info() {
-    echo -e "${BLUE}[INFO]${NC} $1"
-}
-
-log_success() {
-    echo -e "${GREEN}[✓]${NC} $1"
-}
-
-log_warn() {
-    echo -e "${YELLOW}[!]${NC} $1"
-}
-
-log_error() {
-    echo -e "${RED}[✗]${NC} $1"
-}
+log_info()    { echo -e "${BLUE}[INFO]${NC} $1"; }
+log_success() { echo -e "${GREEN}[✓]${NC} $1"; }
+log_warn()    { echo -e "${YELLOW}[!]${NC} $1"; }
+log_error()   { echo -e "${RED}[✗]${NC} $1"; }
 
 check_root() {
     if [ "$EUID" -ne 0 ]; then
@@ -97,2283 +71,140 @@ check_root() {
 
 detect_os() {
     OS="unknown"
-    OS_VERSION="unknown"
-    OS_FAMILY="unknown"
-    HAS_SYSTEMD=false
     PKG_MANAGER="unknown"
+    local _like=""
 
     if [ -f /etc/os-release ]; then
-        . /etc/os-release
-        OS="$ID"
-        OS_VERSION="${VERSION_ID:-unknown}"
-    elif [ -f /etc/redhat-release ]; then
-        OS="rhel"
-    elif [ -f /etc/debian_version ]; then
-        OS="debian"
-    elif [ -f /etc/alpine-release ]; then
-        OS="alpine"
-    elif [ -f /etc/arch-release ]; then
-        OS="arch"
-    elif [ -f /etc/SuSE-release ] || [ -f /etc/SUSE-brand ]; then
-        OS="opensuse"
-    else
-        OS=$(uname -s | tr '[:upper:]' '[:lower:]')
+        # In a subshell, because the file also sets VERSION and NAME
+        OS=$(. /etc/os-release && echo "${ID:-unknown}")
+        _like=$(. /etc/os-release && echo "${ID_LIKE:-}")
     fi
 
-    case "$OS" in
-        ubuntu|debian|linuxmint|pop|elementary|zorin|kali|raspbian)
-            OS_FAMILY="debian"
-            PKG_MANAGER="apt"
-            ;;
-        rhel|centos|fedora|rocky|almalinux|oracle|amazon|amzn)
-            OS_FAMILY="rhel"
-            if command -v dnf &>/dev/null; then
-                PKG_MANAGER="dnf"
-            else
-                PKG_MANAGER="yum"
-            fi
-            ;;
-        arch|manjaro|endeavouros|garuda)
-            OS_FAMILY="arch"
-            PKG_MANAGER="pacman"
-            ;;
-        opensuse|opensuse-leap|opensuse-tumbleweed|sles)
-            OS_FAMILY="suse"
-            PKG_MANAGER="zypper"
-            ;;
-        alpine)
-            OS_FAMILY="alpine"
-            PKG_MANAGER="apk"
-            ;;
-        *)
-            OS_FAMILY="unknown"
-            PKG_MANAGER="unknown"
-            ;;
+    case " $OS $_like " in
+        *" debian "*|*" ubuntu "*)               PKG_MANAGER="apt" ;;
+        *" rhel "*|*" fedora "*|*" centos "*|*" amzn "*) PKG_MANAGER="dnf" ;;
+        *" arch "*)                              PKG_MANAGER="pacman" ;;
+        *" suse "*|*" opensuse "*|*" sles "*)    PKG_MANAGER="zypper" ;;
+        *" alpine "*)                            PKG_MANAGER="apk" ;;
     esac
-
-    if command -v systemctl &>/dev/null && [ -d /run/systemd/system ]; then
-        HAS_SYSTEMD=true
+    # Unknown name, or a name that does not match the tools
+    local _cmd="$PKG_MANAGER" _pm
+    [ "$_cmd" = "apt" ] && _cmd="apt-get"
+    if ! command -v "$_cmd" &>/dev/null; then
+        PKG_MANAGER="unknown"
+        for _pm in apt-get dnf yum pacman zypper apk; do
+            if command -v "$_pm" &>/dev/null; then
+                PKG_MANAGER="${_pm%-get}"
+                break
+            fi
+        done
     fi
 
-    log_info "Detected: $OS ($OS_FAMILY family), Package manager: $PKG_MANAGER"
+    log_info "Detected: $OS, Package manager: $PKG_MANAGER"
 }
 
 install_package() {
     local package="$1"
     log_info "Installing $package..."
 
+    local _ok=true
     case "$PKG_MANAGER" in
         apt)
-            apt-get update -q 2>/dev/null || log_warn "apt-get update failed, attempting install anyway..."
-            if apt-get install -y -q "$package"; then
-                log_success "$package installed successfully"
-            else
-                log_error "Failed to install $package"
-                return 1
+            if [ -z "${_APT_UPDATED:-}" ]; then
+                apt-get update -q 2>/dev/null || log_warn "apt-get update failed, attempting install anyway..."
+                _APT_UPDATED=1
             fi
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -q "$package" < /dev/null || _ok=false
             ;;
-        dnf)
-            if dnf install -y -q "$package"; then
-                log_success "$package installed successfully"
-            else
-                log_error "Failed to install $package"
-                return 1
-            fi
-            ;;
-        yum)
-            if yum install -y -q "$package"; then
-                log_success "$package installed successfully"
-            else
-                log_error "Failed to install $package"
-                return 1
-            fi
-            ;;
-        pacman)
-            if pacman -Sy --noconfirm "$package"; then
-                log_success "$package installed successfully"
-            else
-                log_error "Failed to install $package"
-                return 1
-            fi
-            ;;
-        zypper)
-            if zypper install -y -n "$package"; then
-                log_success "$package installed successfully"
-            else
-                log_error "Failed to install $package"
-                return 1
-            fi
-            ;;
-        apk)
-            if apk add --no-cache "$package"; then
-                log_success "$package installed successfully"
-            else
-                log_error "Failed to install $package"
-                return 1
-            fi
-            ;;
+        dnf)    dnf install -y -q "$package" < /dev/null || _ok=false ;;
+        yum)    yum install -y -q "$package" < /dev/null || _ok=false ;;
+        pacman) pacman -Sy --needed --noconfirm "$package" < /dev/null || _ok=false ;;
+        zypper) zypper --non-interactive install "$package" < /dev/null || _ok=false ;;
+        apk)    apk add --no-cache "$package" < /dev/null || _ok=false ;;
         *)
             log_warn "Unknown package manager. Please install $package manually."
             return 1
             ;;
     esac
+    if [ "$_ok" = false ]; then
+        log_error "Failed to install $package"
+        return 1
+    fi
+    log_success "$package installed successfully"
+}
+
+# _need command default-package [package-manager=package ...]
+_need() {
+    local _cmd="$1" _pkg="$2" _alt
+    shift 2
+    command -v "$_cmd" &>/dev/null && return 0
+    for _alt in "$@"; do
+        [ "${_alt%%=*}" = "$PKG_MANAGER" ] && _pkg="${_alt#*=}"
+    done
+    install_package "$_pkg" || log_warn "Could not install $_pkg automatically"
 }
 
 check_dependencies() {
-    if [ "$OS_FAMILY" = "alpine" ]; then
-        if ! command -v bash &>/dev/null; then
-            apk add --no-cache bash 2>/dev/null
-        fi
-    fi
-
-    if ! command -v curl &>/dev/null; then
-        install_package curl || log_warn "Could not install curl automatically"
-    fi
-
-    if ! command -v tar &>/dev/null; then
-        install_package tar || log_warn "Could not install tar automatically"
-    fi
-
-    if ! command -v ip &>/dev/null; then
-        case "$PKG_MANAGER" in
-            apt) install_package iproute2 || log_warn "Could not install iproute2" ;;
-            dnf|yum) install_package iproute || log_warn "Could not install iproute" ;;
-            pacman) install_package iproute2 || log_warn "Could not install iproute2" ;;
-            zypper) install_package iproute2 || log_warn "Could not install iproute2" ;;
-            apk) install_package iproute2 || log_warn "Could not install iproute2" ;;
-        esac
-    fi
-
-    if ! command -v tput &>/dev/null; then
-        case "$PKG_MANAGER" in
-            apt) install_package ncurses-bin || log_warn "Could not install ncurses-bin" ;;
-            apk) install_package ncurses || log_warn "Could not install ncurses" ;;
-            *) install_package ncurses || log_warn "Could not install ncurses" ;;
-        esac
-    fi
+    _need curl curl
+    _need tar tar
+    _need gzip gzip
+    _need ip iproute2 dnf=iproute yum=iproute
+    _need ss iproute2 dnf=iproute yum=iproute
+    _need tc iproute2 dnf=iproute-tc yum=iproute-tc
+    _need pgrep procps dnf=procps-ng yum=procps-ng pacman=procps-ng
+    _need openssl openssl
+    _need clear ncurses apt=ncurses-bin dnf=ncurses yum=ncurses zypper=ncurses-utils
 
     # Firewall rules: use firewalld if active, otherwise iptables
-    if _is_firewalld_active; then
-        log_info "firewalld detected — will use firewall-cmd for rules"
-    elif ! command -v iptables &>/dev/null; then
-        log_info "Installing iptables..."
-        case "$PKG_MANAGER" in
-            apt) install_package iptables || log_warn "Could not install iptables - firewall rules may not work" ;;
-            dnf|yum) install_package iptables || log_warn "Could not install iptables" ;;
-            pacman) install_package iptables || log_warn "Could not install iptables" ;;
-            zypper) install_package iptables || log_warn "Could not install iptables" ;;
-            apk) install_package iptables || log_warn "Could not install iptables" ;;
-            *) log_warn "Please install iptables manually for firewall rules to work" ;;
-        esac
+    if command -v firewall-cmd &>/dev/null && [ "$(firewall-cmd --state 2>/dev/null)" = "running" ]; then
+        log_info "firewalld detected - will use firewall-cmd for rules"
+    else
+        _need iptables iptables dnf=iptables-nft
+        _need iptables iptables
     fi
 
-    # openssl is required for GFK certificate generation
-    if ! command -v openssl &>/dev/null; then
-        install_package openssl || log_warn "Could not install openssl"
-    fi
+    # Current paqet builds contain libpcap, older ones (rollback) need the library
+    install_libpcap || log_warn "libpcap could not be installed. Older paqet versions need it."
 
-    # libpcap is required by paqet
-    install_libpcap
+    local _cmd _missing=""
+    for _cmd in curl tar gzip ip pgrep; do
+        command -v "$_cmd" &>/dev/null || _missing="$_missing $_cmd"
+    done
+    if [ -n "$_missing" ]; then
+        log_error "Missing programs:$_missing. Install them and run this installer again."
+        exit 1
+    fi
+}
+
+_have_libpcap() {
+    ldconfig -p 2>/dev/null | grep 'libpcap\.so' >/dev/null && return 0
+    # BusyBox and musl systems have no ldconfig cache
+    ls /usr/lib/libpcap.so.* /lib/libpcap.so.* &>/dev/null
 }
 
 install_libpcap() {
     log_info "Checking for libpcap..."
-
-    # Check if already available
-    if ldconfig -p 2>/dev/null | grep -q libpcap; then
+    if _have_libpcap; then
         log_success "libpcap already installed"
         return 0
     fi
 
     case "$PKG_MANAGER" in
-        apt) install_package libpcap-dev ;;
-        dnf|yum) install_package libpcap-devel ;;
-        pacman) install_package libpcap ;;
-        zypper) install_package libpcap-devel ;;
-        apk) install_package libpcap-dev ;;
-        *) log_warn "Please install libpcap manually for your distribution"; return 1 ;;
+        apt) install_package libpcap0.8 || return 1 ;;
+        dnf|yum|pacman|apk) install_package libpcap || return 1 ;;
+        zypper) install_package libpcap1 || return 1 ;;
+        *) return 1 ;;
     esac
-
-    # Fedora/RHEL: ensure libpcap.so.1 symlink exists (package may only install versioned .so)
-    if [ "$PKG_MANAGER" = "dnf" ] || [ "$PKG_MANAGER" = "yum" ]; then
-        if ! ldconfig -p 2>/dev/null | grep -q 'libpcap\.so\.1 '; then
-            local _pcap_lib
-            _pcap_lib=$(find /usr/lib64 /usr/lib /lib64 /lib -name 'libpcap.so.*' -type f 2>/dev/null | head -1)
-            if [ -n "$_pcap_lib" ]; then
-                local _libdir
-                _libdir=$(dirname "$_pcap_lib")
-                if [ ! -e "${_libdir}/libpcap.so.1" ]; then
-                    log_info "Creating libpcap.so.1 symlink for Fedora/RHEL compatibility"
-                    ln -sf "$_pcap_lib" "${_libdir}/libpcap.so.1"
-                fi
-                ldconfig 2>/dev/null || true
-            fi
-        fi
-    fi
-}
-
-detect_arch() {
-    local arch
-    arch=$(uname -m)
-    case "$arch" in
-        x86_64|amd64) echo "amd64" ;;
-        aarch64|arm64) echo "arm64" ;;
-        armv7l|armv7|armhf) echo "arm32" ;;
-        mips64el|mips64le) echo "mips64le" ;;
-        mips64) echo "mips64" ;;
-        mipsel|mipsle) echo "mipsle" ;;
-        mips) echo "mips" ;;
-        *)
-            log_error "Unsupported architecture: $arch"
-            log_error "Paqet supports amd64, arm64, arm32, and MIPS variants"
-            exit 1
-            ;;
-    esac
+    ldconfig 2>/dev/null || true
 }
 
 #═══════════════════════════════════════════════════════════════════════
-# Input Validation Functions
-#═══════════════════════════════════════════════════════════════════════
-
-_validate_port() { [[ "$1" =~ ^[0-9]+$ ]] && [ "$1" -ge 1 ] && [ "$1" -le 65535 ]; }
-
-_validate_ip() {
-    [[ "$1" =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]] || return 1
-    local IFS='.'; set -- $1
-    [ "$1" -le 255 ] && [ "$2" -le 255 ] && [ "$3" -le 255 ] && [ "$4" -le 255 ]
-}
-
-_validate_mac() { [[ "$1" =~ ^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$ ]]; }
-
-_validate_iface() { [[ "$1" =~ ^[a-zA-Z0-9._-]+$ ]] && [ ${#1} -le 64 ]; }
-
-_validate_version_tag() {
-    [[ "$1" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9._-]+)?$ ]]
-}
-
-#═══════════════════════════════════════════════════════════════════════
-# Binary Download & Install
-#═══════════════════════════════════════════════════════════════════════
-
-# Retry helper with exponential backoff for API requests
-_curl_with_retry() {
-    local url="$1"
-    local max_attempts="${2:-3}"
-    local attempt=1
-    local delay=2
-    local response=""
-    while [ $attempt -le $max_attempts ]; do
-        response=$(curl -s --max-time 15 "$url" 2>/dev/null)
-        if [ -n "$response" ]; then
-            # Check for rate limit response
-            if echo "$response" | grep -q '"message".*rate limit'; then
-                log_warn "GitHub API rate limited, waiting ${delay}s (attempt $attempt/$max_attempts)"
-                sleep $delay
-                delay=$((delay * 2))
-                attempt=$((attempt + 1))
-                continue
-            fi
-            echo "$response"
-            return 0
-        fi
-        [ $attempt -lt $max_attempts ] && sleep $delay
-        delay=$((delay * 2))
-        attempt=$((attempt + 1))
-    done
-    return 1
-}
-
-get_latest_version() {
-    local response
-    response=$(_curl_with_retry "$PAQET_API_URL" 3)
-    if [ -z "$response" ]; then
-        log_error "Failed to query GitHub API after retries"
-        return 1
-    fi
-    local tag
-    tag=$(echo "$response" | grep -o '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | grep -o '"[^"]*"$' | tr -d '"')
-    if [ -z "$tag" ]; then
-        log_error "Could not determine latest paqet version"
-        return 1
-    fi
-    if ! _validate_version_tag "$tag"; then
-        log_error "Invalid version tag format: $tag"
-        return 1
-    fi
-    echo "$tag"
-}
-
-download_paqet() {
-    local version="$1"
-    local arch
-    arch=$(detect_arch)
-    local os_name="linux"
-    local ext="tar.gz"
-    local filename="paqet-${os_name}-${arch}-${version}.${ext}"
-    local url="https://github.com/${PAQET_REPO}/releases/download/${version}/${filename}"
-
-    log_info "Downloading paqet ${version} for ${os_name}/${arch}..."
-
-    if ! mkdir -p "$INSTALL_DIR/bin"; then
-        log_error "Failed to create directory $INSTALL_DIR/bin"
-        return 1
-    fi
-    local tmp_file
-    tmp_file=$(mktemp "/tmp/paqet-download-XXXXXXXX.${ext}") || { log_error "Failed to create temp file"; return 1; }
-
-    # Try curl first, fallback to wget
-    local download_ok=false
-    if curl -sL --max-time 180 --retry 3 --retry-delay 5 --fail -o "$tmp_file" "$url" 2>/dev/null; then
-        download_ok=true
-    elif command -v wget &>/dev/null; then
-        log_info "curl failed, trying wget..."
-        rm -f "$tmp_file"
-        if wget -q --timeout=180 --tries=3 -O "$tmp_file" "$url" 2>/dev/null; then
-            download_ok=true
-        fi
-    fi
-
-    if [ "$download_ok" != "true" ]; then
-        log_error "Failed to download: $url"
-        log_error "Try manual download: wget '$url' and place binary in $INSTALL_DIR/bin/"
-        rm -f "$tmp_file"
-        return 1
-    fi
-
-    # Validate download
-    local fsize
-    fsize=$(stat -c%s "$tmp_file" 2>/dev/null || stat -f%z "$tmp_file" 2>/dev/null || wc -c < "$tmp_file" 2>/dev/null || echo 0)
-    if [ "$fsize" -lt 1000 ]; then
-        log_error "Downloaded file is too small ($fsize bytes). Download may have failed."
-        rm -f "$tmp_file"
-        return 1
-    fi
-
-    # Extract
-    log_info "Extracting..."
-    local tmp_extract
-    tmp_extract=$(mktemp -d "/tmp/paqet-extract-XXXXXXXX") || { log_error "Failed to create temp file"; return 1; }
-    if ! tar -xzf "$tmp_file" -C "$tmp_extract" 2>/dev/null; then
-        log_error "Failed to extract archive"
-        rm -f "$tmp_file"
-        rm -rf "$tmp_extract"
-        return 1
-    fi
-
-    # Find the binary in extracted files
-    local binary_name="paqet_${os_name}_${arch}"
-    local found_binary=""
-    found_binary=$(find "$tmp_extract" -name "$binary_name" -type f 2>/dev/null | head -1)
-    if [ -z "$found_binary" ]; then
-        # Try alternate name patterns
-        found_binary=$(find "$tmp_extract" -name "paqet*" -type f -executable 2>/dev/null | head -1)
-    fi
-    if [ -z "$found_binary" ]; then
-        found_binary=$(find "$tmp_extract" -name "paqet*" -type f 2>/dev/null | head -1)
-    fi
-
-    if [ -z "$found_binary" ]; then
-        log_error "Could not find paqet binary in archive"
-        rm -f "$tmp_file"
-        rm -rf "$tmp_extract"
-        return 1
-    fi
-
-    # Stop paqet if running to avoid "Text file busy" error
-    if pgrep -f "$INSTALL_DIR/bin/paqet" &>/dev/null; then
-        log_info "Stopping paqet to update binary..."
-        pkill -f "$INSTALL_DIR/bin/paqet" 2>/dev/null || true
-        sleep 1
-    fi
-
-    if ! cp "$found_binary" "$INSTALL_DIR/bin/paqet"; then
-        log_error "Failed to copy paqet binary to $INSTALL_DIR/bin/"
-        rm -f "$tmp_file"
-        rm -rf "$tmp_extract"
-        return 1
-    fi
-    if ! chmod +x "$INSTALL_DIR/bin/paqet"; then
-        log_error "Failed to make paqet binary executable"
-        return 1
-    fi
-
-    # Copy example configs if they exist
-    find "$tmp_extract" -name "*.yaml.example" -exec cp {} "$INSTALL_DIR/" \; 2>/dev/null || true
-
-    rm -f "$tmp_file"
-    rm -rf "$tmp_extract"
-
-    # Verify binary runs
-    if "$INSTALL_DIR/bin/paqet" version &>/dev/null; then
-        log_success "paqet ${version} installed successfully"
-    else
-        log_warn "paqet binary installed but version check failed (may need libpcap)"
-    fi
-}
-
-#═══════════════════════════════════════════════════════════════════════
-# Network Auto-Detection
-#═══════════════════════════════════════════════════════════════════════
-
-detect_network() {
-    log_info "Auto-detecting network configuration..."
-
-    # Default interface - handle both standard "via X dev Y" and OpenVZ "dev Y scope link" formats
-    # Standard: "default via 192.168.1.1 dev eth0" -> $5 = eth0
-    # OpenVZ:   "default dev venet0 scope link"   -> $3 = venet0
-    local _route_line
-    _route_line=$(ip route show default 2>/dev/null | head -1)
-    if [[ "$_route_line" == *" via "* ]]; then
-        # Standard format with gateway
-        DETECTED_IFACE=$(echo "$_route_line" | awk '{print $5}')
-    elif [[ "$_route_line" == *" dev "* ]]; then
-        # OpenVZ/direct format without gateway
-        DETECTED_IFACE=$(echo "$_route_line" | awk '{print $3}')
-    fi
-
-    # Validate detected interface exists
-    if [ -n "$DETECTED_IFACE" ] && ! ip link show "$DETECTED_IFACE" &>/dev/null; then
-        DETECTED_IFACE=""
-    fi
-
-    if [ -z "$DETECTED_IFACE" ]; then
-        # Skip loopback, docker, veth, bridge, and other virtual interfaces
-        # Note: grep -v returns exit 1 if no matches, so we add || true for pipefail
-        DETECTED_IFACE=$(ip -o link show 2>/dev/null | awk -F': ' '{gsub(/ /,"",$2); print $2}' | { grep -vE '^(lo|docker[0-9]|br-|veth|virbr|tun|tap|wg)' || true; } | head -1)
-    fi
-
-    # Local IP - wrap entire pipeline to prevent pipefail exit
-    if [ -n "$DETECTED_IFACE" ]; then
-        # Note: wrap in subshell with || true to handle cases where interface is invalid or has no IP
-        DETECTED_IP=$( (ip -4 addr show "$DETECTED_IFACE" 2>/dev/null | awk '/inet /{print $2}' | cut -d/ -f1 | { grep -o '[0-9.]*' || true; } | head -1) || true )
-    fi
-    if [ -z "$DETECTED_IP" ]; then
-        DETECTED_IP=$(hostname -I 2>/dev/null | awk '{print $1}')
-        [ -z "$DETECTED_IP" ] && DETECTED_IP=$(ip -4 addr show scope global 2>/dev/null | awk '/inet /{gsub(/\/.*/, "", $2); print $2; exit}')
-    fi
-
-    # Gateway IP - only present in standard "via X" format, not in OpenVZ
-    if [[ "$_route_line" == *" via "* ]]; then
-        DETECTED_GATEWAY=$(echo "$_route_line" | awk '{print $3}')
-    else
-        DETECTED_GATEWAY=""
-    fi
-
-    # Gateway MAC
-    DETECTED_GW_MAC=""
-    if [ -n "$DETECTED_GATEWAY" ]; then
-        # Try ip neigh first (most reliable on Linux)
-        DETECTED_GW_MAC=$(ip neigh show "$DETECTED_GATEWAY" 2>/dev/null | awk '/lladdr/{print $5; exit}')
-        if [ -z "$DETECTED_GW_MAC" ]; then
-            # Trigger ARP resolution
-            ping -c 1 -W 2 "$DETECTED_GATEWAY" &>/dev/null || true
-            sleep 1
-            DETECTED_GW_MAC=$(ip neigh show "$DETECTED_GATEWAY" 2>/dev/null | awk '/lladdr/{print $5; exit}')
-        fi
-        if [ -z "$DETECTED_GW_MAC" ] && command -v arp &>/dev/null; then
-            # Fallback: parse arp output looking for MAC pattern
-            # Note: grep returns exit 1 if no matches, so we add || true for pipefail
-            DETECTED_GW_MAC=$(arp -n "$DETECTED_GATEWAY" 2>/dev/null | { grep -oE '([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}' || true; } | head -1)
-        fi
-    fi
-
-    log_info "Interface: ${DETECTED_IFACE:-unknown}"
-    log_info "Local IP:  ${DETECTED_IP:-unknown}"
-    log_info "Gateway:   ${DETECTED_GATEWAY:-unknown}"
-    log_info "GW MAC:    ${DETECTED_GW_MAC:-unknown}"
-}
-
-#═══════════════════════════════════════════════════════════════════════
-# Configuration Wizard
-#═══════════════════════════════════════════════════════════════════════
-
-run_config_wizard() {
-    echo ""
-    echo -e "${CYAN}═══════════════════════════════════════════════════════════════${NC}"
-    echo -e "${BOLD}  PAQCTL CONFIGURATION WIZARD${NC}"
-    echo -e "${CYAN}═══════════════════════════════════════════════════════════════${NC}"
-    echo ""
-
-    # Backend selection
-    echo -e "${BOLD}Select backend:${NC}"
-    echo "  1. paqet       (Go/KCP, built-in SOCKS5, single binary)"
-    echo "  2. gfw-knocker (Python/QUIC, port forwarding + SOCKS5)"
-    echo ""
-    local backend_choice
-    read -p "  Enter choice [1/2]: " backend_choice < /dev/tty || true
-    case "$backend_choice" in
-        2) BACKEND="gfw-knocker" ;;
-        *) BACKEND="paqet" ;;
-    esac
-    echo ""
-    log_info "Selected backend: $BACKEND"
-    echo ""
-
-    # Role selection
-    echo -e "${BOLD}Select role:${NC}"
-    echo "  1. Server  (accept connections from clients)"
-    echo "  2. Client  (connect to a server, provides SOCKS5 proxy)"
-    echo ""
-    local role_choice
-    read -p "  Enter choice [1/2]: " role_choice < /dev/tty || true
-    case "$role_choice" in
-        1) ROLE="server" ;;
-        2) ROLE="client" ;;
-        *)
-            log_warn "Invalid choice. Defaulting to server."
-            ROLE="server"
-            ;;
-    esac
-    echo ""
-    log_info "Selected role: $ROLE"
-
-    if [ "$BACKEND" = "paqet" ]; then
-        _wizard_paqet
-    else
-        _wizard_gfk
-    fi
-
-    echo ""
-    read -p "  Enable OS Kernel Turbo Mode (BBR + 32MB Buffers)? [Y/n]: " t_choice < /dev/tty || true
-    if [[ ! "${t_choice:-Y}" =~ ^[nN]$ ]]; then
-        TURBO_ENABLED="true"
-    else
-        TURBO_ENABLED="false"
-    fi
-    read -p "  Enable Self-Healing Watchdog (Auto-Recovery Service)? [Y/n]: " w_choice < /dev/tty || true
-    if [[ ! "${w_choice:-Y}" =~ ^[nN]$ ]]; then
-        WATCHDOG_ENABLED="true"
-    else
-        WATCHDOG_ENABLED="false"
-    fi
-
-    # Save settings
-    save_settings
-}
-
-_wizard_paqet() {
-    # Auto-detect network
-    detect_network
-    echo ""
-
-    # Confirm/override interface
-    echo -e "${BOLD}Network interface${NC} [${DETECTED_IFACE:-eth0}]:"
-    read -p "  Interface: " input < /dev/tty || true
-    IFACE="${input:-$DETECTED_IFACE}"
-    IFACE="${IFACE:-eth0}"
-    if ! _validate_iface "$IFACE"; then
-        log_warn "Invalid interface name. Using eth0."
-        IFACE="eth0"
-    fi
-
-    # Confirm/override local IP
-    echo -e "${BOLD}Local IP${NC} [${DETECTED_IP:-auto}]:"
-    read -p "  IP: " input < /dev/tty || true
-    LOCAL_IP="${input:-$DETECTED_IP}"
-    if [ -n "$LOCAL_IP" ] && ! _validate_ip "$LOCAL_IP"; then
-        log_warn "Invalid IP format. Using detected IP."
-        LOCAL_IP="$DETECTED_IP"
-    fi
-
-    # Confirm/override gateway MAC
-    echo -e "${BOLD}Gateway MAC address${NC} [${DETECTED_GW_MAC:-auto}]:"
-    read -p "  MAC: " input < /dev/tty || true
-    GW_MAC="${input:-$DETECTED_GW_MAC}"
-
-    if [ -z "$GW_MAC" ] || ! _validate_mac "$GW_MAC"; then
-        if [ -n "$GW_MAC" ]; then
-            log_warn "Invalid MAC format detected."
-        else
-            log_error "Could not detect gateway MAC address."
-        fi
-        log_error "Please enter it manually (format: aa:bb:cc:dd:ee:ff)"
-        read -p "  Gateway MAC: " GW_MAC < /dev/tty || true
-        if [ -z "$GW_MAC" ] || ! _validate_mac "$GW_MAC"; then
-            log_error "Valid gateway MAC is required for paqet to function."
-            exit 1
-        fi
-    fi
-
-    if [ "$ROLE" = "server" ]; then
-        echo ""
-        echo -e "${BOLD}Listen port${NC} [8443]:"
-        read -p "  Port: " input < /dev/tty || true
-        LISTEN_PORT="${input:-8443}"
-        if ! [[ "$LISTEN_PORT" =~ ^[0-9]+$ ]] || [ "$LISTEN_PORT" -lt 1 ] || [ "$LISTEN_PORT" -gt 65535 ]; then
-            log_warn "Invalid port. Using default 8443."
-            LISTEN_PORT=8443
-        fi
-
-        echo ""
-        log_info "Generating encryption key..."
-        ENCRYPTION_KEY=$("$INSTALL_DIR/bin/paqet" secret 2>/dev/null || true)
-        if [ -z "$ENCRYPTION_KEY" ]; then
-            log_warn "Could not auto-generate key. Using openssl fallback..."
-            ENCRYPTION_KEY=$(openssl rand -base64 32 2>/dev/null | tr -d '=+/' | head -c 32 || true)
-        fi
-        if [ -z "$ENCRYPTION_KEY" ] || [ "${#ENCRYPTION_KEY}" -lt 16 ]; then
-            log_error "Failed to generate a valid encryption key"
-            return 1
-        fi
-        echo ""
-        echo -e "${GREEN}${BOLD}  Encryption Key: ${ENCRYPTION_KEY}${NC}"
-        echo ""
-        echo -e "${YELLOW}  IMPORTANT: Save this key! Clients need it to connect.${NC}"
-        echo ""
-        SOCKS_PORT=""
-    else
-        echo ""
-        echo -e "${BOLD}Remote server address${NC} (IP:PORT):"
-        read -p "  Server: " REMOTE_SERVER < /dev/tty || true
-        if [ -z "$REMOTE_SERVER" ]; then
-            log_error "Remote server address is required."
-            exit 1
-        fi
-
-        echo ""
-        echo -e "${BOLD}Encryption key${NC} (from server setup):"
-        read -p "  Key: " ENCRYPTION_KEY < /dev/tty || true
-        if [ -z "$ENCRYPTION_KEY" ]; then
-            log_error "Encryption key is required."
-            exit 1
-        fi
-
-        echo ""
-        echo "===================================================================="
-        echo "  ROUTING MODE SELECTION"
-        echo "===================================================================="
-        echo "  Note: Choose how traffic is handled across your proxy tunnel."
-        echo ""
-        echo "  1) SOCKS5 Proxy Mode [DEFAULT - Recommended for most users]"
-        echo "     • Creates a standard all-in-one SOCKS5 proxy on port 1080."
-        echo "     • Best for direct browser browsing, Telegram, and general apps."
-        echo ""
-        echo "  2) Direct Port Forwarding Mode [For advanced server-to-server setups]"
-        echo "     • Forwards raw TCP/UDP traffic directly without SOCKS5 overhead."
-        echo "     • Best for connecting backend Xray/sing-box panels or CDN tunnels."
-        echo "===================================================================="
-        echo ""
-        read -p "  Select Routing Mode [1-2, default: 1]: " r_choice < /dev/tty || true
-        r_choice="${r_choice:-1}"
-        if [ "$r_choice" = "2" ]; then
-            ROUTING_MODE="forward"
-            echo -e "${BOLD}Local Forward Listen Port${NC} [14000]:"
-            read -p "  Port: " input < /dev/tty || true; FORWARD_PORT="${input:-14000}"
-            echo -e "${BOLD}Target Address (IP:PORT)${NC} [127.0.0.1:80]:"
-            read -p "  Target: " input < /dev/tty || true; FORWARD_TARGET="${input:-127.0.0.1:80}"
-            SOCKS_PORT=1080
-        else
-            ROUTING_MODE="socks5"
-            echo -e "${BOLD}SOCKS5 listen port${NC} [1080]:"
-            read -p "  SOCKS port: " input < /dev/tty || true
-            SOCKS_PORT="${input:-1080}"
-            if ! [[ "$SOCKS_PORT" =~ ^[0-9]+$ ]] || [ "$SOCKS_PORT" -lt 1 ] || [ "$SOCKS_PORT" -gt 65535 ]; then
-                log_warn "Invalid port. Using default 1080."
-                SOCKS_PORT=1080
-            fi
-        fi
-        LISTEN_PORT=""
-    fi
-
-    echo ""
-    echo "===================================================================="
-    echo "  PERFORMANCE PROFILE SELECTION"
-    echo "===================================================================="
-    echo "  Note: Select a profile that matches your network link quality."
-    echo ""
-    echo "  1) Standard / Balanced [DEFAULT - conn: 2, mtu: 1350]"
-    echo "     • Smart default for general internet uplinks and everyday usage."
-    echo ""
-    echo "  2) High-Loss / Restricted Uplink [conn: 4, wnd: 1024, mtu: 1300]"
-    echo "     • Optimized for restricted networks, severe packet loss, or heavy DPI."
-    echo ""
-    echo "  3) High-Throughput / CDN Tunnel [conn: 8, wnd: 2048, sockbuf: 8MB]"
-    echo "     • Maximized concurrency for multi-layer CDN routing or Gigabit fiber."
-    echo ""
-    echo "  4) Low-Latency / Gaming & VOIP [conn: 2, mtu: 1200, nodelay: 1]"
-    echo "     • Ultra-fast response times for real-time applications."
-    echo "===================================================================="
-    echo ""
-    read -p "  Select Profile [1-4, default: 1]: " p_choice < /dev/tty || true
-    p_choice="${p_choice:-1}"
-    case "$p_choice" in
-        2)
-            KCP_PROFILE="highloss"; KCP_CONN=4; KCP_MTU=1300; KCP_SNDWND=1024; KCP_RCVWND=1024
-            KCP_NODELAY=0; KCP_INTERVAL=20; KCP_RESEND=2; KCP_NOCONGESTION=0; KCP_SOCKBUF=4194304; KCP_SMUXBUF=4194304 ;;
-        3)
-            KCP_PROFILE="cdntunnel"; KCP_CONN=8; KCP_MTU=1400; KCP_SNDWND=2048; KCP_RCVWND=2048
-            KCP_NODELAY=0; KCP_INTERVAL=20; KCP_RESEND=2; KCP_NOCONGESTION=0; KCP_SOCKBUF=8388608; KCP_SMUXBUF=8388608 ;;
-        4)
-            KCP_PROFILE="gaming"; KCP_CONN=2; KCP_MTU=1200; KCP_SNDWND=512; KCP_RCVWND=512
-            KCP_NODELAY=1; KCP_INTERVAL=10; KCP_RESEND=2; KCP_NOCONGESTION=1; KCP_SOCKBUF=4194304; KCP_SMUXBUF=4194304 ;;
-        *)
-            KCP_PROFILE="standard"; KCP_CONN=2; KCP_MTU=1350; KCP_SNDWND=1024; KCP_RCVWND=1024
-            KCP_NODELAY=0; KCP_INTERVAL=20; KCP_RESEND=2; KCP_NOCONGESTION=0; KCP_SOCKBUF=4194304; KCP_SMUXBUF=4194304 ;;
-    esac
-
-    # Generate YAML config
-    generate_config
-}
-
-_wizard_gfk() {
-    if [ "$ROLE" = "server" ]; then
-        # Server IP (this machine's public IP)
-        detect_network
-        echo ""
-        echo -e "${BOLD}This server's public IP${NC} [${DETECTED_IP:-}]:"
-        read -p "  IP: " input < /dev/tty || true
-        GFK_SERVER_IP="${input:-$DETECTED_IP}"
-        if [ -z "$GFK_SERVER_IP" ] || ! _validate_ip "$GFK_SERVER_IP"; then
-            log_error "Valid server IP is required."
-            exit 1
-        fi
-
-        # VIO TCP port (must be closed to OS, raw socket handles it)
-        echo ""
-        echo -e "${BOLD}VIO TCP port${NC} [45000] (raw socket port, must be blocked by firewall):"
-        read -p "  Port: " input < /dev/tty || true
-        GFK_VIO_PORT="${input:-45000}"
-        if ! _validate_port "$GFK_VIO_PORT"; then
-            log_warn "Invalid port. Using default 45000."
-            GFK_VIO_PORT=45000
-        fi
-
-        # QUIC port
-        echo ""
-        echo -e "${BOLD}QUIC tunnel port${NC} [25000]:"
-        read -p "  Port: " input < /dev/tty || true
-        GFK_QUIC_PORT="${input:-25000}"
-        if ! _validate_port "$GFK_QUIC_PORT"; then
-            log_warn "Invalid port. Using default 25000."
-            GFK_QUIC_PORT=25000
-        fi
-
-        # Auth code
-        echo ""
-        local auto_auth
-        auto_auth=$(openssl rand -base64 16 2>/dev/null | tr -d '=+/' | head -c 16)
-        echo -e "${BOLD}QUIC auth code${NC} [auto-generated]:"
-        read -p "  Auth code: " input < /dev/tty || true
-        GFK_AUTH_CODE="${input:-$auto_auth}"
-        echo ""
-        echo -e "${GREEN}${BOLD}  Auth Code: ${GFK_AUTH_CODE}${NC}"
-        echo ""
-        echo -e "${YELLOW}  IMPORTANT: Save this auth code! Clients need it to connect.${NC}"
-        echo ""
-
-        # Port mappings
-        echo -e "${BOLD}TCP port mappings${NC} (local:remote, comma-separated) [14000:443]:"
-        echo -e "  ${DIM}Example: 14000:443,15000:2096,16000:10809${NC}"
-        read -p "  Mappings: " input < /dev/tty || true
-        GFK_PORT_MAPPINGS="${input:-14000:443}"
-        MICROSOCKS_PORT=""
-
-    else
-        # Client: server IP
-        echo ""
-        echo -e "${BOLD}Remote server IP${NC} (server's public IP):"
-        read -p "  Server IP: " GFK_SERVER_IP < /dev/tty || true
-        if [ -z "$GFK_SERVER_IP" ] || ! _validate_ip "$GFK_SERVER_IP"; then
-            log_error "Valid server IP is required."
-            exit 1
-        fi
-
-        # Server's VIO TCP port (what port the server is listening on)
-        echo ""
-        echo -e "${BOLD}Server's VIO TCP port${NC} [45000] (must match server config):"
-        read -p "  Port: " input < /dev/tty || true
-        GFK_VIO_PORT="${input:-45000}"
-        if ! _validate_port "$GFK_VIO_PORT"; then
-            log_warn "Invalid port. Using default 45000."
-            GFK_VIO_PORT=45000
-        fi
-
-        # Local VIO client port (client's local binding)
-        echo ""
-        echo -e "${BOLD}Local VIO client port${NC} [40000]:"
-        read -p "  Port: " input < /dev/tty || true
-        GFK_VIO_CLIENT_PORT="${input:-40000}"
-        if ! _validate_port "$GFK_VIO_CLIENT_PORT"; then
-            log_warn "Invalid port. Using default 40000."
-            GFK_VIO_CLIENT_PORT=40000
-        fi
-
-        # Server's QUIC port
-        echo ""
-        echo -e "${BOLD}Server's QUIC port${NC} [25000] (must match server config):"
-        read -p "  Port: " input < /dev/tty || true
-        GFK_QUIC_PORT="${input:-25000}"
-        if ! _validate_port "$GFK_QUIC_PORT"; then
-            log_warn "Invalid port. Using default 25000."
-            GFK_QUIC_PORT=25000
-        fi
-
-        # Local QUIC client port
-        echo ""
-        echo -e "${BOLD}Local QUIC client port${NC} [20000]:"
-        read -p "  Port: " input < /dev/tty || true
-        GFK_QUIC_CLIENT_PORT="${input:-20000}"
-        if ! _validate_port "$GFK_QUIC_CLIENT_PORT"; then
-            log_warn "Invalid port. Using default 20000."
-            GFK_QUIC_CLIENT_PORT=20000
-        fi
-
-        # Auth code (from server)
-        echo ""
-        echo -e "${BOLD}QUIC auth code${NC} (from server setup):"
-        read -p "  Auth code: " GFK_AUTH_CODE < /dev/tty || true
-        if [ -z "$GFK_AUTH_CODE" ]; then
-            log_error "Auth code is required."
-            exit 1
-        fi
-
-        # Port mappings (must match server)
-        echo ""
-        echo -e "${BOLD}TCP port mappings${NC} (must match server) [14000:443]:"
-        read -p "  Mappings: " input < /dev/tty || true
-        GFK_PORT_MAPPINGS="${input:-14000:443}"
-    fi
-
-    # Generate GFK config
-    generate_gfk_config
-}
-
-generate_config() {
-    log_info "Generating paqet configuration..."
-
-    # Validate required fields
-    if [ -z "$IFACE" ] || [ -z "$LOCAL_IP" ] || [ -z "$GW_MAC" ] || [ -z "$ENCRYPTION_KEY" ]; then
-        log_error "Missing required configuration fields (interface, ip, gateway_mac, or secret)"
-        return 1
-    fi
-    if [ "$ROLE" = "server" ]; then
-        if [ -z "$LISTEN_PORT" ]; then log_error "Missing listen port"; return 1; fi
-    else
-        if [ -z "$REMOTE_SERVER" ] || [ -z "$SOCKS_PORT" ]; then
-            log_error "Missing server address or SOCKS port"
-            return 1
-        fi
-        local _rs_ip="${REMOTE_SERVER%:*}" _rs_port="${REMOTE_SERVER##*:}"
-        if ! _validate_ip "$_rs_ip" || ! _validate_port "$_rs_port"; then
-            log_error "Server address must be valid IP:PORT (e.g. 1.2.3.4:8443)"
-            return 1
-        fi
-    fi
-
-    # Escape YAML special characters to prevent injection
-    _escape_yaml() {
-        local s="$1"
-        # If value contains special chars, quote it
-        if [[ "$s" =~ [:\#\[\]{}\"\'\|\>\<\&\*\!\%\@\`] ]] || [[ "$s" =~ ^[[:space:]] ]] || [[ "$s" =~ [[:space:]]$ ]]; then
-            s="${s//\\/\\\\}"  # Escape backslashes
-            s="${s//\"/\\\"}"  # Escape double quotes
-            printf '"%s"' "$s"
-        else
-            printf '%s' "$s"
-        fi
-    }
-
-    generate_paqet_yaml() {
-        local target_file="$1"
-        local _y_iface _y_ip _y_mac _y_key _y_server _tcp_local_flags _tcp_remote_flags
-        _y_iface=$(_escape_yaml "${INTERFACE:-${IFACE:-eth0}}")
-        _y_ip=$(_escape_yaml "${LOCAL_IP:-}")
-        _y_mac=$(_escape_yaml "${GATEWAY_MAC:-${GW_MAC:-}}")
-        _y_key=$(_escape_yaml "${ENCRYPTION_KEY:-${KEY:-}}")
-        _tcp_local_flags=$(echo "${PAQET_TCP_LOCAL_FLAG:-PA}" | sed 's/,/", "/g; s/.*/["&"]/')
-        _tcp_remote_flags=$(echo "${PAQET_TCP_REMOTE_FLAG:-PA}" | sed 's/,/", "/g; s/.*/["&"]/')
-
-        local _conn="${KCP_CONN:-2}"
-        local _mtu="${KCP_MTU:-1350}"
-        local _sndwnd="${KCP_SNDWND:-1024}"
-        local _rcvwnd="${KCP_RCVWND:-1024}"
-        local _nodelay="${KCP_NODELAY:-0}"
-        local _interval="${KCP_INTERVAL:-20}"
-        local _resend="${KCP_RESEND:-2}"
-        local _nocongestion="${KCP_NOCONGESTION:-0}"
-        local _sockbuf="${KCP_SOCKBUF:-4194304}"
-        local _smuxbuf="${KCP_SMUXBUF:-4194304}"
-
-        if [ "$ROLE" = "server" ]; then
-            cat > "$target_file" << EOF
-role: "server"
-
-log:
-  level: "info"
-
-listen:
-  addr: ":${LISTEN_PORT:-8443}"
-
-network:
-  interface: "${_y_iface}"
-  ipv4:
-    addr: "${_y_ip}:${LISTEN_PORT:-8443}"
-    router_mac: "${_y_mac}"
-  tcp:
-    local_flag: ${_tcp_local_flags}
-    remote_flag: ${_tcp_remote_flags}
-
-transport:
-  protocol: "kcp"
-  kcp:
-    mode: "fast"
-    key: "${_y_key}"
-    conn: ${_conn}
-    mtu: ${_mtu}
-    sndwnd: ${_sndwnd}
-    rcvwnd: ${_rcvwnd}
-    nodelay: ${_nodelay}
-    interval: ${_interval}
-    resend: ${_resend}
-    nocongestion: ${_nocongestion}
-    sockbuf: ${_sockbuf}
-    smuxbuf: ${_smuxbuf}
-EOF
-        else
-            _y_server=$(_escape_yaml "${REMOTE_SERVER:-}")
-            local _routing_section=""
-            if [ "${ROUTING_MODE:-socks5}" = "forward" ]; then
-                _routing_section="forward:
-  - listen: \"0.0.0.0:${FORWARD_PORT:-14000}\"
-    target: \"${FORWARD_TARGET:-127.0.0.1:80}\""
-            else
-                _routing_section="socks5:
-  - listen: \"127.0.0.1:${SOCKS_PORT:-1080}\""
-            fi
-
-            cat > "$target_file" << EOF
-role: "client"
-
-log:
-  level: "info"
-
-${_routing_section}
-
-network:
-  interface: "${_y_iface}"
-  ipv4:
-    addr: "${_y_ip}:0"
-    router_mac: "${_y_mac}"
-  tcp:
-    local_flag: ${_tcp_local_flags}
-    remote_flag: ${_tcp_remote_flags}
-
-server:
-  addr: "${_y_server}"
-
-transport:
-  protocol: "kcp"
-  kcp:
-    mode: "fast"
-    key: "${_y_key}"
-    conn: ${_conn}
-    mtu: ${_mtu}
-    sndwnd: ${_sndwnd}
-    rcvwnd: ${_rcvwnd}
-    nodelay: ${_nodelay}
-    interval: ${_interval}
-    resend: ${_resend}
-    nocongestion: ${_nocongestion}
-    sockbuf: ${_sockbuf}
-    smuxbuf: ${_smuxbuf}
-EOF
-        fi
-    }
-
-    # Ensure install directory exists
-    mkdir -p "$INSTALL_DIR" || { log_error "Failed to create $INSTALL_DIR"; return 1; }
-
-    local tmp_conf
-    tmp_conf=$(mktemp "$INSTALL_DIR/config.yaml.XXXXXXXX") || { log_error "Failed to create temp file"; return 1; }
-    # Set permissions on temp file before writing (fixes race condition)
-    chmod 600 "$tmp_conf" 2>/dev/null
-
-    (
-    umask 077
-    generate_paqet_yaml "$tmp_conf"
-    )
-    if ! mv "$tmp_conf" "$INSTALL_DIR/config.yaml"; then
-        log_error "Failed to save configuration file"
-        rm -f "$tmp_conf"
-        return 1
-    fi
-    # Ensure final permissions (mv preserves source permissions on most systems)
-    chmod 600 "$INSTALL_DIR/config.yaml" 2>/dev/null
-    log_success "Configuration saved to $INSTALL_DIR/config.yaml"
-}
-
-save_settings() {
-    # Preserve existing Telegram settings if present
-    local _tg_token="" _tg_chat="" _tg_interval=6 _tg_enabled=false
-    local _tg_alerts=true _tg_daily=true _tg_weekly=true _tg_label="" _tg_start_hour=0
-    if [ -f "$INSTALL_DIR/settings.conf" ]; then
-        # Safe settings loading without eval
-        while IFS='=' read -r key value; do
-            [[ "$key" =~ ^[A-Z_][A-Z_0-9]*$ ]] || continue
-            # Remove surrounding quotes and sanitize value
-            value="${value#\"}"; value="${value%\"}"
-            # Validate value doesn't contain dangerous characters
-            if [[ "$value" =~ [\`\$\(] ]]; then
-                continue  # Skip potentially dangerous values
-            fi
-            case "$key" in
-                TELEGRAM_BOT_TOKEN) _tg_token="$value" ;;
-                TELEGRAM_CHAT_ID) _tg_chat="$value" ;;
-                TELEGRAM_INTERVAL) [[ "$value" =~ ^[0-9]+$ ]] && _tg_interval="$value" ;;
-                TELEGRAM_ENABLED) _tg_enabled="$value" ;;
-                TELEGRAM_ALERTS_ENABLED) _tg_alerts="$value" ;;
-                TELEGRAM_DAILY_SUMMARY) _tg_daily="$value" ;;
-                TELEGRAM_WEEKLY_SUMMARY) _tg_weekly="$value" ;;
-                TELEGRAM_SERVER_LABEL) _tg_label="$value" ;;
-                TELEGRAM_START_HOUR) [[ "$value" =~ ^[0-9]+$ ]] && _tg_start_hour="$value" ;;
-                ROUTING_MODE) ROUTING_MODE="$value" ;;
-                FORWARD_PORT) FORWARD_PORT="$value" ;;
-                FORWARD_TARGET) FORWARD_TARGET="$value" ;;
-                KCP_PROFILE) KCP_PROFILE="$value" ;;
-                KCP_CONN) KCP_CONN="$value" ;;
-                KCP_MTU) KCP_MTU="$value" ;;
-                KCP_SNDWND) KCP_SNDWND="$value" ;;
-                KCP_RCVWND) KCP_RCVWND="$value" ;;
-                KCP_NODELAY) KCP_NODELAY="$value" ;;
-                KCP_INTERVAL) KCP_INTERVAL="$value" ;;
-                KCP_RESEND) KCP_RESEND="$value" ;;
-                KCP_NOCONGESTION) KCP_NOCONGESTION="$value" ;;
-                KCP_SOCKBUF) KCP_SOCKBUF="$value" ;;
-                KCP_SMUXBUF) KCP_SMUXBUF="$value" ;;
-                TURBO_ENABLED) TURBO_ENABLED="$value" ;;
-                WATCHDOG_ENABLED) WATCHDOG_ENABLED="$value" ;;
-            esac
-        done < <(grep '^[A-Z_][A-Z_0-9]*=' "$INSTALL_DIR/settings.conf")
-    fi
-
-    # Sanitize sensitive values - remove shell metacharacters and control chars
-    _sanitize_value() {
-        printf '%s' "$1" | tr -d '"$`\\'\''(){}[]<>|;&!\n\r\t'
-    }
-    local _safe_key; _safe_key=$(_sanitize_value "${ENCRYPTION_KEY:-}")
-    local _safe_auth; _safe_auth=$(_sanitize_value "${GFK_AUTH_CODE:-}")
-    local _tmp
-    _tmp=$(mktemp "$INSTALL_DIR/settings.conf.XXXXXXXX") || { log_error "Failed to create temp file"; return 1; }
-    (
-    umask 077
-    cat > "$_tmp" << EOF
-BACKEND="${BACKEND:-paqet}"
-ROLE="${ROLE}"
-PAQET_VERSION="${PAQET_VERSION:-unknown}"
-PAQCTL_VERSION="${VERSION}"
-LISTEN_PORT="${LISTEN_PORT:-}"
-SOCKS_PORT="${SOCKS_PORT:-}"
-INTERFACE="${IFACE:-}"
-LOCAL_IP="${LOCAL_IP:-}"
-GATEWAY_MAC="${GW_MAC:-}"
-ENCRYPTION_KEY="${_safe_key}"
-PAQET_TCP_LOCAL_FLAG="${PAQET_TCP_LOCAL_FLAG:-PA}"
-PAQET_TCP_REMOTE_FLAG="${PAQET_TCP_REMOTE_FLAG:-PA}"
-REMOTE_SERVER="${REMOTE_SERVER:-}"
-GFK_VIO_PORT="${GFK_VIO_PORT:-}"
-GFK_VIO_CLIENT_PORT="${GFK_VIO_CLIENT_PORT:-}"
-GFK_QUIC_PORT="${GFK_QUIC_PORT:-}"
-GFK_QUIC_CLIENT_PORT="${GFK_QUIC_CLIENT_PORT:-}"
-GFK_AUTH_CODE="${_safe_auth}"
-GFK_PORT_MAPPINGS="${GFK_PORT_MAPPINGS:-}"
-GFK_SOCKS_PORT="${GFK_SOCKS_PORT:-}"
-GFK_SOCKS_VIO_PORT="${GFK_SOCKS_VIO_PORT:-}"
-XRAY_PANEL_DETECTED="${XRAY_PANEL_DETECTED:-false}"
-MICROSOCKS_PORT="${MICROSOCKS_PORT:-}"
-GFK_SERVER_IP="${GFK_SERVER_IP:-}"
-GFK_TCP_FLAGS="${GFK_TCP_FLAGS:-AP}"
-TELEGRAM_BOT_TOKEN="${_tg_token}"
-TELEGRAM_CHAT_ID="${_tg_chat}"
-TELEGRAM_INTERVAL=${_tg_interval}
-TELEGRAM_ENABLED=${_tg_enabled}
-TELEGRAM_ALERTS_ENABLED=${_tg_alerts}
-TELEGRAM_DAILY_SUMMARY=${_tg_daily}
-TELEGRAM_WEEKLY_SUMMARY=${_tg_weekly}
-TELEGRAM_SERVER_LABEL="${_tg_label}"
-TELEGRAM_START_HOUR=${_tg_start_hour}
-ROUTING_MODE="${ROUTING_MODE:-socks5}"
-FORWARD_PORT="${FORWARD_PORT:-14000}"
-FORWARD_TARGET="${FORWARD_TARGET:-127.0.0.1:80}"
-KCP_PROFILE="${KCP_PROFILE:-standard}"
-KCP_CONN="${KCP_CONN:-2}"
-KCP_MTU="${KCP_MTU:-1350}"
-KCP_SNDWND="${KCP_SNDWND:-1024}"
-KCP_RCVWND="${KCP_RCVWND:-1024}"
-KCP_NODELAY="${KCP_NODELAY:-0}"
-KCP_INTERVAL="${KCP_INTERVAL:-20}"
-KCP_RESEND="${KCP_RESEND:-2}"
-KCP_NOCONGESTION="${KCP_NOCONGESTION:-0}"
-KCP_SOCKBUF="${KCP_SOCKBUF:-4194304}"
-KCP_SMUXBUF="${KCP_SMUXBUF:-4194304}"
-TURBO_ENABLED="${TURBO_ENABLED:-false}"
-WATCHDOG_ENABLED="${WATCHDOG_ENABLED:-false}"
-EOF
-    )
-    if ! mv "$_tmp" "$INSTALL_DIR/settings.conf"; then
-        log_error "Failed to save settings"
-        rm -f "$_tmp"
-        return 1
-    fi
-    chmod 600 "$INSTALL_DIR/settings.conf" 2>/dev/null
-    log_success "Settings saved"
-}
-
-#═══════════════════════════════════════════════════════════════════════
-# Firewall Management
-#═══════════════════════════════════════════════════════════════════════
-
-_is_firewalld_active() {
-    command -v firewall-cmd &>/dev/null && firewall-cmd --state 2>/dev/null | grep -q running
-}
-
-apply_iptables_rules() {
-    local port="$1"
-    if [ -z "$port" ]; then
-        log_error "No port specified for iptables rules"
-        return 1
-    fi
-
-    log_info "Applying firewall rules for port $port..."
-
-    # firewalld path (Fedora/RHEL)
-    if _is_firewalld_active; then
-        firewall-cmd --direct --query-rule ipv4 raw PREROUTING 0 -p tcp --dport "$port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || \
-        firewall-cmd --direct --add-rule ipv4 raw PREROUTING 0 -p tcp --dport "$port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || \
-            { log_error "Failed to add PREROUTING NOTRACK rule via firewalld"; return 1; }
-        firewall-cmd --direct --query-rule ipv4 raw OUTPUT 0 -p tcp --sport "$port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || \
-        firewall-cmd --direct --add-rule ipv4 raw OUTPUT 0 -p tcp --sport "$port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || \
-            { log_error "Failed to add OUTPUT NOTRACK rule via firewalld"; return 1; }
-        firewall-cmd --direct --query-rule ipv4 mangle OUTPUT 0 -p tcp --sport "$port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null || \
-        firewall-cmd --direct --add-rule ipv4 mangle OUTPUT 0 -p tcp --sport "$port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null || \
-            { log_error "Failed to add RST DROP rule via firewalld"; return 1; }
-        log_success "IPv4 firewalld rules applied"
-        # IPv6
-        firewall-cmd --direct --add-rule ipv6 raw PREROUTING 0 -p tcp --dport "$port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || true
-        firewall-cmd --direct --add-rule ipv6 raw OUTPUT 0 -p tcp --sport "$port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || true
-        firewall-cmd --direct --add-rule ipv6 mangle OUTPUT 0 -p tcp --sport "$port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null || true
-        persist_iptables_rules
-        return 0
-    fi
-
-    # iptables path (Debian/Ubuntu/Arch/etc.)
-    modprobe iptable_raw 2>/dev/null || true
-    modprobe iptable_mangle 2>/dev/null || true
-
-    if command -v ufw &>/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
-        log_warn "ufw is active — ensure port $port/tcp is allowed: sudo ufw allow $port/tcp"
-    fi
-
-    local TAG="paqctl"
-
-    if iptables -t raw -C PREROUTING -p tcp --dport "$port" -m comment --comment "$TAG" -j NOTRACK 2>/dev/null && \
-       iptables -t raw -C OUTPUT -p tcp --sport "$port" -m comment --comment "$TAG" -j NOTRACK 2>/dev/null && \
-       iptables -t mangle -C OUTPUT -p tcp --sport "$port" -m comment --comment "$TAG" --tcp-flags RST RST -j DROP 2>/dev/null; then
-        log_info "iptables rules already in place"
-    else
-        iptables -t raw -C PREROUTING -p tcp --dport "$port" -m comment --comment "$TAG" -j NOTRACK 2>/dev/null || \
-        iptables -t raw -A PREROUTING -p tcp --dport "$port" -m comment --comment "$TAG" -j NOTRACK 2>/dev/null || {
-            log_error "Failed to add PREROUTING NOTRACK rule"
-            return 1
-        }
-        iptables -t raw -C OUTPUT -p tcp --sport "$port" -m comment --comment "$TAG" -j NOTRACK 2>/dev/null || \
-        iptables -t raw -A OUTPUT -p tcp --sport "$port" -m comment --comment "$TAG" -j NOTRACK 2>/dev/null || {
-            log_error "Failed to add OUTPUT NOTRACK rule"
-            return 1
-        }
-        iptables -t mangle -C OUTPUT -p tcp --sport "$port" -m comment --comment "$TAG" --tcp-flags RST RST -j DROP 2>/dev/null || \
-        iptables -t mangle -A OUTPUT -p tcp --sport "$port" -m comment --comment "$TAG" --tcp-flags RST RST -j DROP 2>/dev/null || {
-            log_error "Failed to add RST DROP rule"
-            return 1
-        }
-        log_success "IPv4 iptables rules applied"
-    fi
-
-    if command -v ip6tables &>/dev/null; then
-        local _ipv6_ok=true
-        ip6tables -t raw -C PREROUTING -p tcp --dport "$port" -m comment --comment "$TAG" -j NOTRACK 2>/dev/null || \
-            ip6tables -t raw -A PREROUTING -p tcp --dport "$port" -m comment --comment "$TAG" -j NOTRACK 2>/dev/null || _ipv6_ok=false
-        ip6tables -t raw -C OUTPUT -p tcp --sport "$port" -m comment --comment "$TAG" -j NOTRACK 2>/dev/null || \
-            ip6tables -t raw -A OUTPUT -p tcp --sport "$port" -m comment --comment "$TAG" -j NOTRACK 2>/dev/null || _ipv6_ok=false
-        ip6tables -t mangle -C OUTPUT -p tcp --sport "$port" -m comment --comment "$TAG" --tcp-flags RST RST -j DROP 2>/dev/null || \
-            ip6tables -t mangle -A OUTPUT -p tcp --sport "$port" -m comment --comment "$TAG" --tcp-flags RST RST -j DROP 2>/dev/null || _ipv6_ok=false
-        if [ "$_ipv6_ok" = true ]; then
-            log_success "IPv6 iptables rules applied"
-        else
-            log_warn "Some IPv6 iptables rules failed (IPv6 may not be available)"
-        fi
-    fi
-
-    # Persist rules
-    persist_iptables_rules
-}
-
-remove_iptables_rules() {
-    local port="$1"
-    if [ -z "$port" ]; then return 0; fi
-
-    log_info "Removing firewall rules for port $port..."
-
-    # firewalld path
-    if _is_firewalld_active; then
-        firewall-cmd --direct --remove-rule ipv4 raw PREROUTING 0 -p tcp --dport "$port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || true
-        firewall-cmd --direct --remove-rule ipv4 raw OUTPUT 0 -p tcp --sport "$port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || true
-        firewall-cmd --direct --remove-rule ipv4 mangle OUTPUT 0 -p tcp --sport "$port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null || true
-        firewall-cmd --direct --remove-rule ipv4 filter INPUT 0 -p tcp --dport "$port" -m comment --comment "paqctl" -j DROP 2>/dev/null || true
-        firewall-cmd --direct --remove-rule ipv4 filter OUTPUT 0 -p tcp --sport "$port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null || true
-        # IPv6
-        firewall-cmd --direct --remove-rule ipv6 raw PREROUTING 0 -p tcp --dport "$port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || true
-        firewall-cmd --direct --remove-rule ipv6 raw OUTPUT 0 -p tcp --sport "$port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || true
-        firewall-cmd --direct --remove-rule ipv6 mangle OUTPUT 0 -p tcp --sport "$port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null || true
-        firewall-cmd --direct --remove-rule ipv6 filter INPUT 0 -p tcp --dport "$port" -m comment --comment "paqctl" -j DROP 2>/dev/null || true
-        firewall-cmd --direct --remove-rule ipv6 filter OUTPUT 0 -p tcp --sport "$port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null || true
-        log_success "firewalld rules removed"
-        return 0
-    fi
-
-    # iptables path
-    local TAG="paqctl"
-    iptables -t raw -D PREROUTING -p tcp --dport "$port" -m comment --comment "$TAG" -j NOTRACK 2>/dev/null || true
-    iptables -t raw -D OUTPUT -p tcp --sport "$port" -m comment --comment "$TAG" -j NOTRACK 2>/dev/null || true
-    iptables -t mangle -D OUTPUT -p tcp --sport "$port" -m comment --comment "$TAG" --tcp-flags RST RST -j DROP 2>/dev/null || true
-    iptables -t raw -D PREROUTING -p tcp --dport "$port" -j NOTRACK 2>/dev/null || true
-    iptables -t raw -D OUTPUT -p tcp --sport "$port" -j NOTRACK 2>/dev/null || true
-    iptables -t mangle -D OUTPUT -p tcp --sport "$port" --tcp-flags RST RST -j DROP 2>/dev/null || true
-    if command -v ip6tables &>/dev/null; then
-        ip6tables -t raw -D PREROUTING -p tcp --dport "$port" -m comment --comment "$TAG" -j NOTRACK 2>/dev/null || true
-        ip6tables -t raw -D OUTPUT -p tcp --sport "$port" -m comment --comment "$TAG" -j NOTRACK 2>/dev/null || true
-        ip6tables -t mangle -D OUTPUT -p tcp --sport "$port" -m comment --comment "$TAG" --tcp-flags RST RST -j DROP 2>/dev/null || true
-        ip6tables -t raw -D PREROUTING -p tcp --dport "$port" -j NOTRACK 2>/dev/null || true
-        ip6tables -t raw -D OUTPUT -p tcp --sport "$port" -j NOTRACK 2>/dev/null || true
-        ip6tables -t mangle -D OUTPUT -p tcp --sport "$port" --tcp-flags RST RST -j DROP 2>/dev/null || true
-    fi
-    log_success "iptables rules removed"
-}
-
-persist_iptables_rules() {
-    if _is_firewalld_active; then
-        firewall-cmd --runtime-to-permanent 2>/dev/null || true
-        return 0
-    fi
-    if [ -x /etc/init.d/iptables ]; then
-        /etc/init.d/iptables save 2>/dev/null || true
-    fi
-    if command -v netfilter-persistent &>/dev/null; then
-        netfilter-persistent save 2>/dev/null || true
-    elif command -v iptables-save &>/dev/null; then
-        if [ -d /etc/iptables ]; then
-            iptables-save > /etc/iptables/rules.v4 2>/dev/null || true
-            command -v ip6tables-save &>/dev/null && ip6tables-save > /etc/iptables/rules.v6 2>/dev/null || true
-        elif [ -f /etc/debian_version ] && [ ! -d /etc/iptables ]; then
-            mkdir -p /etc/iptables
-            iptables-save > /etc/iptables/rules.v4 2>/dev/null || true
-            command -v ip6tables-save &>/dev/null && ip6tables-save > /etc/iptables/rules.v6 2>/dev/null || true
-        elif [ -d /etc/sysconfig ]; then
-            iptables-save > /etc/sysconfig/iptables 2>/dev/null || true
-            command -v ip6tables-save &>/dev/null && ip6tables-save > /etc/sysconfig/ip6tables 2>/dev/null || true
-        fi
-    fi
-    if command -v nft &>/dev/null && [ -f /etc/nftables.conf ]; then
-        nft list ruleset > /etc/nftables.conf 2>/dev/null || true
-    fi
-}
-
-check_iptables_rules() {
-    local port="$1"
-    if [ -z "$port" ]; then return 1; fi
-
-    local ok=true
-
-    if _is_firewalld_active; then
-        firewall-cmd --direct --query-rule ipv4 raw PREROUTING 0 -p tcp --dport "$port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || ok=false
-        firewall-cmd --direct --query-rule ipv4 raw OUTPUT 0 -p tcp --sport "$port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || ok=false
-        firewall-cmd --direct --query-rule ipv4 mangle OUTPUT 0 -p tcp --sport "$port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null || ok=false
-    else
-        local TAG="paqctl"
-        iptables -t raw -C PREROUTING -p tcp --dport "$port" -m comment --comment "$TAG" -j NOTRACK 2>/dev/null || ok=false
-        iptables -t raw -C OUTPUT -p tcp --sport "$port" -m comment --comment "$TAG" -j NOTRACK 2>/dev/null || ok=false
-        iptables -t mangle -C OUTPUT -p tcp --sport "$port" -m comment --comment "$TAG" --tcp-flags RST RST -j DROP 2>/dev/null || ok=false
-    fi
-
-    if [ "$ok" = true ]; then
-        return 0
-    else
-        return 1
-    fi
-}
-
-#═══════════════════════════════════════════════════════════════════════
-# GFW-knocker Backend Functions
-#═══════════════════════════════════════════════════════════════════════
-
-install_python_deps() {
-    log_info "Installing Python dependencies for GFW-knocker..."
-    if ! command -v python3 &>/dev/null; then
-        install_package python3
-    fi
-    # Ensure python3 version >= 3.10
-    local pyver
-    pyver=$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")' 2>/dev/null || echo "0.0")
-    local pymajor pyminor
-    pymajor=$(echo "$pyver" | cut -d. -f1)
-    pyminor=$(echo "$pyver" | cut -d. -f2)
-    if [ "$pymajor" -lt 3 ] || { [ "$pymajor" -eq 3 ] && [ "$pyminor" -lt 10 ]; }; then
-        log_error "Python 3.10+ required, found $pyver"
-        return 1
-    fi
-
-    # Install venv support (varies by distro)
-    # - Debian/Ubuntu: needs python3-venv or python3.X-venv package
-    # - Fedora/RHEL/Arch/openSUSE: venv included with python3, just need pip
-    # - Alpine: needs py3-pip
-    case "$PKG_MANAGER" in
-        apt)
-            # Debian/Ubuntu needs python3-venv package (version-specific)
-            local pyver_full
-            pyver_full=$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")' 2>/dev/null)
-            if [ -n "$pyver_full" ]; then
-                install_package "python${pyver_full}-venv" || install_package "python3-venv"
-            else
-                install_package "python3-venv"
-            fi
-            ;;
-        dnf)
-            # Fedora/RHEL 8+: venv is included with python3, just ensure pip
-            install_package "python3-pip" || true
-            ;;
-        yum)
-            # Older RHEL/CentOS 7
-            install_package "python3-pip" || true
-            ;;
-        pacman)
-            # Arch Linux: venv included with python, pip is separate
-            install_package "python-pip" || true
-            ;;
-        zypper)
-            # openSUSE: venv included with python3
-            install_package "python3-pip" || true
-            ;;
-        apk)
-            # Alpine
-            install_package "py3-pip" || true
-            ;;
-        *)
-            # Try generic python3-venv, ignore if fails (venv may be built-in)
-            install_package "python3-venv" 2>/dev/null || true
-            ;;
-    esac
-
-    # Create virtual environment
-    local VENV_DIR="$INSTALL_DIR/venv"
-    # Check if venv exists AND is complete (has pip)
-    if [ ! -x "$VENV_DIR/bin/pip" ]; then
-        # Remove broken/incomplete venv if exists
-        [ -d "$VENV_DIR" ] && rm -rf "$VENV_DIR"
-        log_info "Creating Python virtual environment..."
-        python3 -m venv "$VENV_DIR" || {
-            log_error "Failed to create virtual environment (is python3-venv installed?)"
-            return 1
-        }
-    fi
-
-    # Verify pip exists after venv creation
-    if [ ! -x "$VENV_DIR/bin/pip" ]; then
-        log_error "venv created but pip missing (install python3-venv package)"
-        return 1
-    fi
-
-    # Install packages in venv
-    log_info "Installing scapy and aioquic in venv..."
-    "$VENV_DIR/bin/pip" install --quiet --upgrade pip 2>/dev/null || true
-    "$VENV_DIR/bin/pip" install --quiet scapy aioquic 2>/dev/null || {
-        # Try with --break-system-packages as fallback (shouldn't be needed in venv)
-        "$VENV_DIR/bin/pip" install scapy aioquic || {
-            log_error "Failed to install Python packages (scapy, aioquic)"
-            return 1
-        }
-    }
-
-    # Verify
-    if "$VENV_DIR/bin/python" -c "import scapy; import aioquic" 2>/dev/null; then
-        log_success "Python dependencies installed (scapy, aioquic)"
-    else
-        log_error "Python package verification failed"
-        return 1
-    fi
-}
-
-install_microsocks() {
-    log_info "Installing microsocks for SOCKS5 proxy..."
-    if [ -x "$INSTALL_DIR/bin/microsocks" ]; then
-        log_success "microsocks already installed"
-        return 0
-    fi
-    # Build dependencies
-    command -v gcc &>/dev/null || install_package gcc
-    command -v make &>/dev/null || install_package make
-    local tmp_dir
-    tmp_dir=$(mktemp -d)
-    if ! curl -sL "https://github.com/${MICROSOCKS_REPO}/archive/refs/heads/master.tar.gz" -o "$tmp_dir/microsocks.tar.gz"; then
-        log_error "Failed to download microsocks"
-        rm -rf "$tmp_dir"
-        return 1
-    fi
-    tar -xzf "$tmp_dir/microsocks.tar.gz" -C "$tmp_dir" 2>/dev/null || {
-        log_error "Failed to extract microsocks"
-        rm -rf "$tmp_dir"
-        return 1
-    }
-    local src_dir
-    src_dir=$(find "$tmp_dir" -maxdepth 1 -type d -name "microsocks*" | head -1)
-    if [ -z "$src_dir" ]; then
-        log_error "microsocks source directory not found"
-        rm -rf "$tmp_dir"
-        return 1
-    fi
-    if ! make -C "$src_dir" -j"$(nproc 2>/dev/null || echo 1)" 2>/dev/null; then
-        log_error "Failed to compile microsocks"
-        rm -rf "$tmp_dir"
-        return 1
-    fi
-    mkdir -p "$INSTALL_DIR/bin"
-    cp "$src_dir/microsocks" "$INSTALL_DIR/bin/microsocks"
-    chmod 755 "$INSTALL_DIR/bin/microsocks"
-    rm -rf "$tmp_dir"
-    log_success "microsocks installed"
-}
-
-#───────────────────────────────────────────────────────────────────────
-# Xray Installation (for GFK server - provides SOCKS5 on port 443)
-#───────────────────────────────────────────────────────────────────────
-
-XRAY_CONFIG_DIR="/usr/local/etc/xray"
-XRAY_CONFIG_FILE="$XRAY_CONFIG_DIR/config.json"
-
-check_xray_installed() {
-    command -v xray &>/dev/null && return 0
-    [ -x /usr/local/bin/xray ] && return 0
-    [ -x /usr/local/x-ui/bin/xray-linux-amd64 ] && return 0
-    return 1
-}
-
-install_xray() {
-    if check_xray_installed; then
-        log_info "Xray is already installed"
-        return 0
-    fi
-
-    log_info "Installing Xray ${XRAY_VERSION_PINNED}..."
-
-    # Use official Xray install script with pinned version for stability
-    local tmp_script
-    tmp_script=$(mktemp)
-    if ! curl -sL https://github.com/XTLS/Xray-install/raw/main/install-release.sh -o "$tmp_script"; then
-        log_error "Failed to download Xray installer"
-        rm -f "$tmp_script"
-        return 1
-    fi
-
-    # Install specific version (not latest) for stability
-    if ! bash "$tmp_script" install --version "$XRAY_VERSION_PINNED" 2>/dev/null; then
-        log_error "Failed to install Xray"
-        rm -f "$tmp_script"
-        return 1
-    fi
-    rm -f "$tmp_script"
-
-    log_success "Xray ${XRAY_VERSION_PINNED} installed"
-}
-
-configure_xray_socks() {
-    local listen_port="${1:-443}"
-
-    log_info "Configuring Xray SOCKS5 proxy on port $listen_port..."
-
-    mkdir -p "$XRAY_CONFIG_DIR"
-
-    # Create simple SOCKS5 inbound config
-    cat > "$XRAY_CONFIG_FILE" << EOF
-{
-  "log": {
-    "loglevel": "warning"
-  },
-  "inbounds": [
-    {
-      "tag": "socks-in",
-      "port": ${listen_port},
-      "listen": "127.0.0.1",
-      "protocol": "socks",
-      "settings": {
-        "auth": "noauth",
-        "udp": true
-      },
-      "sniffing": {
-        "enabled": true,
-        "destOverride": ["http", "tls"]
-      }
-    }
-  ],
-  "outbounds": [
-    {
-      "tag": "direct",
-      "protocol": "freedom",
-      "settings": {}
-    }
-  ]
-}
-EOF
-    chmod 644 "$XRAY_CONFIG_FILE"  # Xray service runs as 'nobody', needs read access
-    log_success "Xray configured (SOCKS5 on 127.0.0.1:$listen_port)"
-}
-
-# Check if running xray is paqctl's own standalone install (not a real panel)
-# Returns 0 if standalone (all inbounds are socks on 127.0.0.1), 1 if panel
-_is_paqctl_standalone_xray() {
-    [ -f "$XRAY_CONFIG_FILE" ] || return 1
-    command -v python3 &>/dev/null || return 1
-    python3 -c "
-import json, sys
-try:
-    with open(sys.argv[1]) as f:
-        cfg = json.load(f)
-    inbounds = cfg.get('inbounds', [])
-    if not inbounds:
-        sys.exit(1)
-    for i in inbounds:
-        if i.get('protocol') != 'socks' or i.get('listen', '0.0.0.0') != '127.0.0.1':
-            sys.exit(1)
-    sys.exit(0)
-except:
-    sys.exit(1)
-" "$XRAY_CONFIG_FILE" 2>/dev/null
-}
-
-# Add a SOCKS5 inbound to an existing xray config (panel) without touching other inbounds
-_add_xray_gfk_socks() {
-    local port="$1"
-    python3 -c "
-import json, sys
-port = int(sys.argv[1])
-config_path = sys.argv[2]
-try:
-    with open(config_path, 'r') as f:
-        cfg = json.load(f)
-except:
-    cfg = {'inbounds': [], 'outbounds': [{'tag': 'direct', 'protocol': 'freedom', 'settings': {}}]}
-cfg.setdefault('inbounds', [])
-cfg['inbounds'] = [i for i in cfg['inbounds'] if i.get('tag') != 'gfk-socks']
-cfg['inbounds'].append({
-    'tag': 'gfk-socks',
-    'port': port,
-    'listen': '127.0.0.1',
-    'protocol': 'socks',
-    'settings': {'auth': 'noauth', 'udp': True},
-    'sniffing': {'enabled': True, 'destOverride': ['http', 'tls']}
-})
-if not any(o.get('protocol') == 'freedom' for o in cfg.get('outbounds', [])):
-    cfg.setdefault('outbounds', []).append({'tag': 'direct', 'protocol': 'freedom', 'settings': {}})
-with open(config_path, 'w') as f:
-    json.dump(cfg, f, indent=2)
-" "$port" "$XRAY_CONFIG_FILE" 2>/dev/null
-    if [ $? -ne 0 ]; then
-        log_error "Failed to add SOCKS5 inbound to existing Xray config"
-        return 1
-    fi
-    log_success "Added GFK SOCKS5 inbound on 127.0.0.1:$port"
-}
-
-start_xray() {
-    log_info "Starting Xray service..."
-
-    if command -v systemctl &>/dev/null && [ -d /run/systemd/system ]; then
-        # Stop first, reload daemon, then start - with retry
-        systemctl stop xray 2>/dev/null || true
-        sleep 1
-        systemctl daemon-reload 2>/dev/null || true
-        systemctl enable xray 2>/dev/null || true
-
-        # Try up to 3 times
-        local attempt
-        for attempt in 1 2 3; do
-            systemctl start xray 2>/dev/null
-            sleep 2
-            if systemctl is-active --quiet xray; then
-                log_success "Xray started"
-                return 0
-            fi
-            [ "$attempt" -lt 3 ] && sleep 1
-        done
-        log_error "Failed to start Xray after 3 attempts"
-        return 1
-    else
-        # Direct start for non-systemd
-        local _xray_bin=""
-        [ -x /usr/local/bin/xray ] && _xray_bin="/usr/local/bin/xray"
-        [ -z "$_xray_bin" ] && [ -x /usr/local/x-ui/bin/xray-linux-amd64 ] && _xray_bin="/usr/local/x-ui/bin/xray-linux-amd64"
-        if [ -n "$_xray_bin" ]; then
-            pkill -x xray 2>/dev/null || true
-            sleep 1
-            nohup "$_xray_bin" run -c "$XRAY_CONFIG_FILE" > /var/log/xray.log 2>&1 &
-            sleep 2
-            if pgrep -f "xray" &>/dev/null; then
-                log_success "Xray started"
-                return 0
-            fi
-        fi
-        log_error "Failed to start Xray"
-        return 1
-    fi
-}
-
-stop_xray() {
-    if command -v systemctl &>/dev/null && [ -d /run/systemd/system ]; then
-        systemctl stop xray 2>/dev/null || true
-    else
-        pkill -x xray 2>/dev/null || true
-    fi
-}
-
-setup_xray_for_gfk() {
-    local target_port
-    target_port=$(echo "${GFK_PORT_MAPPINGS:-14000:443}" | cut -d: -f2 | cut -d, -f1)
-
-    if pgrep -x xray &>/dev/null || pgrep -f "xray-linux" &>/dev/null; then
-        # Check if this is paqctl's own standalone Xray (not a real panel)
-        if _is_paqctl_standalone_xray; then
-            log_info "Existing Xray is paqctl's standalone install — reconfiguring..."
-            stop_xray
-            sleep 1
-            # Fall through to standalone install path below
-        else
-            XRAY_PANEL_DETECTED=true
-            log_info "Existing Xray detected — adding SOCKS5 alongside panel..."
-
-            # Clean up any leftover standalone GFK xray from prior installs
-            pkill -f "xray run -c.*gfk-socks.json" 2>/dev/null || true
-            rm -f "${XRAY_CONFIG_DIR}/gfk-socks.json" 2>/dev/null
-
-            # Check all existing target ports from mappings
-            local mapping pairs
-            IFS=',' read -ra pairs <<< "${GFK_PORT_MAPPINGS:-14000:443}"
-            for mapping in "${pairs[@]}"; do
-                local vio_port="${mapping%%:*}"
-                local tp="${mapping##*:}"
-                if ss -tln 2>/dev/null | grep -q ":${tp} "; then
-                    log_success "Port $tp is listening — GFK will forward VIO port $vio_port to this port"
-                else
-                    log_warn "Port $tp is NOT listening — make sure your panel inbound is on port $tp"
-                fi
-            done
-
-            # Find free port for SOCKS5 (starting at 10443)
-            local socks_port=10443
-            while ss -tln 2>/dev/null | grep -q ":${socks_port} "; do
-                socks_port=$((socks_port + 1))
-                if [ "$socks_port" -gt 65000 ]; then
-                    log_warn "Could not find free port for SOCKS5 — panel-only mode"
-                    echo ""
-                    local first_vio
-                    first_vio=$(echo "${GFK_PORT_MAPPINGS:-14000:443}" | cut -d: -f1 | cut -d, -f1)
-                    log_warn "For panel-to-panel: configure Iran panel outbound to 127.0.0.1:${first_vio}"
-                    return 0
-                fi
-            done
-
-            # Add SOCKS5 inbound to existing xray config
-            _add_xray_gfk_socks "$socks_port" || {
-                log_warn "Could not add SOCKS5 to panel config — panel-only mode"
-                return 0
-            }
-
-            # Restart xray to load new config
-            systemctl restart xray 2>/dev/null || pkill -SIGHUP xray 2>/dev/null || true
-            sleep 2
-
-            # Find next VIO port (highest existing + 1) and append SOCKS5 mapping
-            local max_vio=0
-            for mapping in "${pairs[@]}"; do
-                local v="${mapping%%:*}"
-                [ "$v" -gt "$max_vio" ] && max_vio="$v"
-            done
-            local socks_vio=$((max_vio + 1))
-            GFK_PORT_MAPPINGS="${GFK_PORT_MAPPINGS},${socks_vio}:${socks_port}"
-            GFK_SOCKS_PORT="$socks_port"
-            GFK_SOCKS_VIO_PORT="$socks_vio"
-
-            log_success "SOCKS5 proxy added on port $socks_port (VIO port $socks_vio)"
-            echo ""
-            log_info "Port mappings updated: ${GFK_PORT_MAPPINGS}"
-            log_warn "Use these SAME mappings on the client side"
-            echo ""
-            local first_vio
-            first_vio=$(echo "${GFK_PORT_MAPPINGS:-14000:443}" | cut -d: -f1 | cut -d, -f1)
-            log_warn "For panel-to-panel: configure Iran panel outbound to 127.0.0.1:${first_vio}"
-            log_warn "For direct SOCKS5: use 127.0.0.1:${socks_vio} as your proxy on client"
-            return 0
-        fi
-    fi
-
-    install_xray || return 1
-    configure_xray_socks "$target_port" || return 1
-    start_xray || return 1
-}
-
-download_gfk() {
-    log_info "Downloading GFW-knocker scripts..."
-    if ! mkdir -p "$GFK_DIR"; then
-        log_error "Failed to create $GFK_DIR"
-        return 1
-    fi
-    # Note: parameters.py is generated by generate_gfk_config(), don't download it
-    # Download server scripts from gfk/server/
-    local server_files="mainserver.py quic_server.py vio_server.py"
-    local f
-    for f in $server_files; do
-        if ! curl -sL "$GFK_RAW_URL/server/$f" -o "$GFK_DIR/$f"; then
-            log_error "Failed to download $f"
-            return 1
-        fi
-    done
-    # Download client scripts from gfk/client/
-    local client_files="mainclient.py quic_client.py vio_client.py"
-    for f in $client_files; do
-        if ! curl -sL "$GFK_RAW_URL/client/$f" -o "$GFK_DIR/$f"; then
-            log_error "Failed to download $f"
-            return 1
-        fi
-    done
-    chmod 600 "$GFK_DIR"/*.py
-    # Patch mainserver.py to use venv python for subprocesses
-    if [ -f "$GFK_DIR/mainserver.py" ]; then
-        sed -i "s|'python3'|'$INSTALL_DIR/venv/bin/python'|g" "$GFK_DIR/mainserver.py"
-    fi
-    log_success "GFW-knocker scripts downloaded to $GFK_DIR"
-}
-
-generate_gfk_certs() {
-    if [ -f "$GFK_DIR/cert.pem" ] && [ -f "$GFK_DIR/key.pem" ]; then
-        log_info "GFW-knocker certificates already exist"
-        return 0
-    fi
-    if ! command -v openssl &>/dev/null; then
-        log_info "Installing openssl..."
-        install_package openssl || { log_error "Failed to install openssl"; return 1; }
-    fi
-    log_info "Generating QUIC TLS certificates..."
-    if ! openssl req -x509 -newkey rsa:2048 -keyout "$GFK_DIR/key.pem" \
-        -out "$GFK_DIR/cert.pem" -days 3650 -nodes -subj "/CN=gfk" 2>/dev/null; then
-        log_error "Failed to generate certificates"
-        return 1
-    fi
-    chmod 600 "$GFK_DIR/key.pem" "$GFK_DIR/cert.pem"
-    log_success "QUIC certificates generated"
-}
-
-generate_gfk_config() {
-    log_info "Generating GFW-knocker configuration..."
-    # Ensure GFK directory exists
-    mkdir -p "$GFK_DIR" || { log_error "Failed to create $GFK_DIR"; return 1; }
-    local _tmp
-    _tmp=$(mktemp "$GFK_DIR/parameters.py.XXXXXXXX") || { log_error "Failed to create temp file"; return 1; }
-
-    # Determine port values based on role - validate they are numeric
-    local vio_tcp_server_port="${GFK_VIO_PORT:-45000}"
-    local vio_tcp_client_port="${GFK_VIO_CLIENT_PORT:-40000}"
-    local vio_udp_server_port="${GFK_VIO_UDP_SERVER:-35000}"
-    local vio_udp_client_port="${GFK_VIO_UDP_CLIENT:-30000}"
-    local quic_server_port="${GFK_QUIC_PORT:-25000}"
-    local quic_client_port="${GFK_QUIC_CLIENT_PORT:-20000}"
-
-    # Validate all ports are numeric
-    for _p in "$vio_tcp_server_port" "$vio_tcp_client_port" "$vio_udp_server_port" \
-              "$vio_udp_client_port" "$quic_server_port" "$quic_client_port"; do
-        if ! [[ "$_p" =~ ^[0-9]+$ ]]; then
-            log_error "Invalid port number: $_p"
-            rm -f "$_tmp"
-            return 1
-        fi
-    done
-
-    # Escape Python string - prevents code injection
-    _escape_py_string() {
-        local s="$1"
-        s="${s//\\/\\\\}"   # Escape backslashes first
-        s="${s//\"/\\\"}"   # Escape double quotes
-        s="${s//\'/\\\'}"   # Escape single quotes
-        s="${s//$'\n'/\\n}" # Escape newlines
-        s="${s//$'\r'/\\r}" # Escape carriage returns
-        printf '%s' "$s"
-    }
-
-    # Validate and escape server IP
-    local safe_server_ip
-    safe_server_ip=$(_escape_py_string "${GFK_SERVER_IP:-}")
-    if ! _validate_ip "${GFK_SERVER_IP:-}"; then
-        log_error "Invalid server IP: ${GFK_SERVER_IP:-}"
-        rm -f "$_tmp"
-        return 1
-    fi
-
-    # Validate and escape auth code
-    local safe_auth_code
-    safe_auth_code=$(_escape_py_string "${GFK_AUTH_CODE:-}")
-
-    # Build port mapping dict string with validation
-    local tcp_mapping="${GFK_PORT_MAPPINGS:-14000:443}"
-    local mapping_str="{"
-    local first=true
-    local pair
-    for pair in $(echo "$tcp_mapping" | tr ',' ' '); do
-        local lport rport
-        lport=$(echo "$pair" | cut -d: -f1)
-        rport=$(echo "$pair" | cut -d: -f2)
-        # Validate both ports are numeric
-        if ! [[ "$lport" =~ ^[0-9]+$ ]] || ! [[ "$rport" =~ ^[0-9]+$ ]]; then
-            log_error "Invalid port mapping: $pair (must be numeric:numeric)"
-            rm -f "$_tmp"
-            return 1
-        fi
-        if [ "$first" = true ]; then
-            mapping_str="${mapping_str}${lport}: ${rport}"
-            first=false
-        else
-            mapping_str="${mapping_str}, ${lport}: ${rport}"
-        fi
-    done
-    mapping_str="${mapping_str}}"
-
-    # Escape GFK_DIR for Python string
-    local safe_gfk_dir
-    safe_gfk_dir=$(_escape_py_string "${GFK_DIR}")
-
-    (
-    umask 077
-    cat > "$_tmp" << PYEOF
-# GFW-knocker parameters - auto-generated by paqctl
-# Do not edit manually
-
-vps_ip = "${safe_server_ip}"
-xray_server_ip_address = "127.0.0.1"
-
-tcp_port_mapping = ${mapping_str}
-udp_port_mapping = {}
-
-vio_tcp_server_port = ${vio_tcp_server_port}
-vio_tcp_client_port = ${vio_tcp_client_port}
-vio_udp_server_port = ${vio_udp_server_port}
-vio_udp_client_port = ${vio_udp_client_port}
-
-quic_server_port = ${quic_server_port}
-quic_client_port = ${quic_client_port}
-quic_local_ip = "127.0.0.1"
-
-quic_idle_timeout = 86400
-udp_timeout = 300
-quic_mtu = ${KCP_MTU:-1350}
-quic_verify_cert = False
-quic_max_data = 1073741824
-quic_max_stream_data = 1073741824
-
-quic_auth_code = "${safe_auth_code}"
-
-quic_cert_filepath = ("${safe_gfk_dir}/cert.pem", "${safe_gfk_dir}/key.pem")
-
-tcp_flags = "${GFK_TCP_FLAGS:-AP}"
-PYEOF
-    )
-    if ! mv "$_tmp" "$GFK_DIR/parameters.py"; then
-        log_error "Failed to save GFW-knocker configuration"
-        rm -f "$_tmp"
-        return 1
-    fi
-    chmod 600 "$GFK_DIR/parameters.py"
-    log_success "GFW-knocker configuration saved"
-}
-
-create_gfk_client_wrapper() {
-    log_info "Creating GFW-knocker client wrapper..."
-    local wrapper="$INSTALL_DIR/bin/gfk-client.sh"
-    mkdir -p "$INSTALL_DIR/bin"
-    cat > "$wrapper" << 'WRAPEOF'
-#!/bin/bash
-set -e
-GFK_DIR="REPLACE_ME_GFK_DIR"
-INSTALL_DIR="REPLACE_ME_INSTALL_DIR"
-
-cd "$GFK_DIR"
-"$INSTALL_DIR/venv/bin/python" mainclient.py &
-PID1=$!
-trap "kill $PID1 2>/dev/null; wait" EXIT INT TERM
-wait
-WRAPEOF
-    sed "s#REPLACE_ME_GFK_DIR#${GFK_DIR}#g; s#REPLACE_ME_INSTALL_DIR#${INSTALL_DIR}#g" "$wrapper" > "$wrapper.sed" && mv "$wrapper.sed" "$wrapper"
-    chmod 755 "$wrapper"
-    log_success "Client wrapper created at $wrapper"
-}
-
-#═══════════════════════════════════════════════════════════════════════
-# Service Management
-#═══════════════════════════════════════════════════════════════════════
-
-setup_service() {
-    log_info "Setting up auto-start on boot..."
-
-    # Check which backends are installed
-    local paqet_installed=false gfk_installed=false
-    [ -f "$INSTALL_DIR/bin/paqet" ] && paqet_installed=true
-    if [ "$ROLE" = "server" ]; then
-        [ -d "$GFK_DIR" ] && [ -f "$GFK_DIR/quic_server.py" ] && gfk_installed=true
-    else
-        [ -d "$GFK_DIR" ] && [ -f "$GFK_DIR/quic_client.py" ] && gfk_installed=true
-    fi
-
-    # If both backends are installed, create a combined service
-    local _both_installed=false
-    [ "$paqet_installed" = true ] && [ "$gfk_installed" = true ] && _both_installed=true
-
-    # Compute ExecStart based on backend
-    local _exec_start _working_dir _svc_desc _svc_type="simple"
-    if [ "$_both_installed" = true ]; then
-        _svc_desc="Paqet Combined Proxy Service (Paqet + GFK)"
-        _working_dir="${INSTALL_DIR}"
-        _svc_type="forking"
-        # Create a wrapper script that starts both backends
-        cat > "${INSTALL_DIR}/bin/start-both.sh" << BOTH_SCRIPT
-#!/bin/bash
-INSTALL_DIR="/opt/paqctl"
-GFK_DIR="\${INSTALL_DIR}/gfk"
-ROLE="${ROLE}"
-
-# Source config for ports
-[ -f "\${INSTALL_DIR}/settings.conf" ] && . "\${INSTALL_DIR}/settings.conf"
-
-# Detect firewall backend
-_use_firewalld=false
-if command -v firewall-cmd &>/dev/null && firewall-cmd --state 2>/dev/null | grep -q running; then
-    _use_firewalld=true
-fi
-
-# Apply firewall rules (server + client)
-if [ "\$ROLE" = "server" ]; then
-    port="\${LISTEN_PORT:-8443}"
-    vio_port="\${GFK_VIO_PORT:-45000}"
-    TAG="paqctl"
-    if [ "\$_use_firewalld" = true ]; then
-        # Paqet rules via firewalld
-        firewall-cmd --direct --add-rule ipv4 raw PREROUTING 0 -p tcp --dport "\$port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || true
-        firewall-cmd --direct --add-rule ipv4 raw OUTPUT 0 -p tcp --sport "\$port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || true
-        firewall-cmd --direct --add-rule ipv4 mangle OUTPUT 0 -p tcp --sport "\$port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null || true
-        # GFK rules via firewalld
-        firewall-cmd --direct --add-rule ipv4 raw PREROUTING 0 -p tcp --dport "\$vio_port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || true
-        firewall-cmd --direct --add-rule ipv4 raw OUTPUT 0 -p tcp --sport "\$vio_port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || true
-        firewall-cmd --direct --add-rule ipv4 filter INPUT 0 -p tcp --dport "\$vio_port" -m comment --comment "paqctl" -j DROP 2>/dev/null || true
-        firewall-cmd --direct --add-rule ipv4 filter OUTPUT 0 -p tcp --sport "\$vio_port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null || true
-        # IPv6 GFK
-        firewall-cmd --direct --add-rule ipv6 filter INPUT 0 -p tcp --dport "\$vio_port" -m comment --comment "paqctl" -j DROP 2>/dev/null || true
-        firewall-cmd --direct --add-rule ipv6 filter OUTPUT 0 -p tcp --sport "\$vio_port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null || true
-        firewall-cmd --runtime-to-permanent 2>/dev/null || true
-    else
-        # Paqet rules via iptables
-        modprobe iptable_raw 2>/dev/null || true
-        modprobe iptable_mangle 2>/dev/null || true
-        iptables -t raw -C PREROUTING -p tcp --dport "\$port" -m comment --comment "\$TAG" -j NOTRACK 2>/dev/null || \\
-            iptables -t raw -A PREROUTING -p tcp --dport "\$port" -m comment --comment "\$TAG" -j NOTRACK 2>/dev/null
-        iptables -t raw -C OUTPUT -p tcp --sport "\$port" -m comment --comment "\$TAG" -j NOTRACK 2>/dev/null || \\
-            iptables -t raw -A OUTPUT -p tcp --sport "\$port" -m comment --comment "\$TAG" -j NOTRACK 2>/dev/null
-        iptables -t mangle -C OUTPUT -p tcp --sport "\$port" -m comment --comment "\$TAG" --tcp-flags RST RST -j DROP 2>/dev/null || \\
-            iptables -t mangle -A OUTPUT -p tcp --sport "\$port" -m comment --comment "\$TAG" --tcp-flags RST RST -j DROP 2>/dev/null
-        # GFK rules via iptables
-        modprobe iptable_raw 2>/dev/null || true
-        iptables -t raw -C PREROUTING -p tcp --dport "\$vio_port" -m comment --comment "\$TAG" -j NOTRACK 2>/dev/null || \\
-            iptables -t raw -A PREROUTING -p tcp --dport "\$vio_port" -m comment --comment "\$TAG" -j NOTRACK 2>/dev/null
-        iptables -t raw -C OUTPUT -p tcp --sport "\$vio_port" -m comment --comment "\$TAG" -j NOTRACK 2>/dev/null || \\
-            iptables -t raw -A OUTPUT -p tcp --sport "\$vio_port" -m comment --comment "\$TAG" -j NOTRACK 2>/dev/null
-        iptables -C INPUT -p tcp --dport "\$vio_port" -m comment --comment "\$TAG" -j DROP 2>/dev/null || \\
-            iptables -A INPUT -p tcp --dport "\$vio_port" -m comment --comment "\$TAG" -j DROP 2>/dev/null
-        iptables -C OUTPUT -p tcp --sport "\$vio_port" --tcp-flags RST RST -m comment --comment "\$TAG" -j DROP 2>/dev/null || \\
-            iptables -A OUTPUT -p tcp --sport "\$vio_port" --tcp-flags RST RST -m comment --comment "\$TAG" -j DROP 2>/dev/null
-        if command -v ip6tables &>/dev/null; then
-            ip6tables -C INPUT -p tcp --dport "\$vio_port" -m comment --comment "\$TAG" -j DROP 2>/dev/null || \\
-                ip6tables -A INPUT -p tcp --dport "\$vio_port" -m comment --comment "\$TAG" -j DROP 2>/dev/null || true
-            ip6tables -C OUTPUT -p tcp --sport "\$vio_port" --tcp-flags RST RST -m comment --comment "\$TAG" -j DROP 2>/dev/null || \\
-                ip6tables -A OUTPUT -p tcp --sport "\$vio_port" --tcp-flags RST RST -m comment --comment "\$TAG" -j DROP 2>/dev/null || true
-        fi
-    fi
-else
-    # GFK client firewall rules
-    vio_client_port="\${GFK_VIO_CLIENT_PORT:-40000}"
-    TAG="paqctl"
-    if [ "\$_use_firewalld" = true ]; then
-        firewall-cmd --direct --add-rule ipv4 raw PREROUTING 0 -p tcp --dport "\$vio_client_port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || true
-        firewall-cmd --direct --add-rule ipv4 raw OUTPUT 0 -p tcp --sport "\$vio_client_port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || true
-        firewall-cmd --direct --add-rule ipv4 filter INPUT 0 -p tcp --dport "\$vio_client_port" -m comment --comment "paqctl" -j DROP 2>/dev/null || true
-        firewall-cmd --direct --add-rule ipv4 filter OUTPUT 0 -p tcp --sport "\$vio_client_port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null || true
-        firewall-cmd --direct --add-rule ipv6 filter INPUT 0 -p tcp --dport "\$vio_client_port" -m comment --comment "paqctl" -j DROP 2>/dev/null || true
-        firewall-cmd --direct --add-rule ipv6 filter OUTPUT 0 -p tcp --sport "\$vio_client_port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null || true
-        firewall-cmd --runtime-to-permanent 2>/dev/null || true
-    else
-        modprobe iptable_raw 2>/dev/null || true
-        iptables -t raw -C PREROUTING -p tcp --dport "\$vio_client_port" -m comment --comment "\$TAG" -j NOTRACK 2>/dev/null || \\
-            iptables -t raw -A PREROUTING -p tcp --dport "\$vio_client_port" -m comment --comment "\$TAG" -j NOTRACK 2>/dev/null
-        iptables -t raw -C OUTPUT -p tcp --sport "\$vio_client_port" -m comment --comment "\$TAG" -j NOTRACK 2>/dev/null || \\
-            iptables -t raw -A OUTPUT -p tcp --sport "\$vio_client_port" -m comment --comment "\$TAG" -j NOTRACK 2>/dev/null
-        iptables -C INPUT -p tcp --dport "\$vio_client_port" -m comment --comment "\$TAG" -j DROP 2>/dev/null || \\
-            iptables -A INPUT -p tcp --dport "\$vio_client_port" -m comment --comment "\$TAG" -j DROP 2>/dev/null
-        iptables -C OUTPUT -p tcp --sport "\$vio_client_port" --tcp-flags RST RST -m comment --comment "\$TAG" -j DROP 2>/dev/null || \\
-            iptables -A OUTPUT -p tcp --sport "\$vio_client_port" --tcp-flags RST RST -m comment --comment "\$TAG" -j DROP 2>/dev/null
-        if command -v ip6tables &>/dev/null; then
-            ip6tables -C INPUT -p tcp --dport "\$vio_client_port" -m comment --comment "\$TAG" -j DROP 2>/dev/null || \\
-                ip6tables -A INPUT -p tcp --dport "\$vio_client_port" -m comment --comment "\$TAG" -j DROP 2>/dev/null || true
-            ip6tables -C OUTPUT -p tcp --sport "\$vio_client_port" --tcp-flags RST RST -m comment --comment "\$TAG" -j DROP 2>/dev/null || \\
-                ip6tables -A OUTPUT -p tcp --sport "\$vio_client_port" --tcp-flags RST RST -m comment --comment "\$TAG" -j DROP 2>/dev/null || true
-        fi
-    fi
-fi
-
-# Start paqet backend
-(umask 077; touch /var/log/paqet-backend.log)
-nohup "\${INSTALL_DIR}/bin/paqet" run -c "\${INSTALL_DIR}/config.yaml" > /var/log/paqet-backend.log 2>&1 &
-echo \$! > /run/paqet-backend.pid
-
-# Start GFK backend
-(umask 077; touch /var/log/gfk-backend.log)
-if [ "\$ROLE" = "server" ]; then
-    # Start Xray if available
-    if command -v xray &>/dev/null || [ -x /usr/local/bin/xray ] || [ -x /usr/local/x-ui/bin/xray-linux-amd64 ]; then
-        if ! pgrep -f "xray run" &>/dev/null; then
-            systemctl start xray 2>/dev/null || xray run -c /usr/local/etc/xray/config.json &>/dev/null &
-            sleep 2
-        fi
-    fi
-    cd "\$GFK_DIR"
-    nohup "\${INSTALL_DIR}/venv/bin/python" "\${GFK_DIR}/mainserver.py" > /var/log/gfk-backend.log 2>&1 &
-else
-    if [ -x "\${INSTALL_DIR}/bin/gfk-client.sh" ]; then
-        nohup "\${INSTALL_DIR}/bin/gfk-client.sh" > /var/log/gfk-backend.log 2>&1 &
-    else
-        cd "\$GFK_DIR"
-        nohup "\${INSTALL_DIR}/venv/bin/python" "\${GFK_DIR}/mainclient.py" > /var/log/gfk-backend.log 2>&1 &
-    fi
-fi
-echo \$! > /run/gfk-backend.pid
-
-sleep 1
-exit 0
-BOTH_SCRIPT
-        chmod +x "${INSTALL_DIR}/bin/start-both.sh"
-        _exec_start="${INSTALL_DIR}/bin/start-both.sh"
-    elif [ "$BACKEND" = "gfw-knocker" ]; then
-        _svc_desc="GFW-knocker Proxy Service"
-        _working_dir="${GFK_DIR}"
-        if [ "$ROLE" = "server" ]; then
-            _exec_start="${INSTALL_DIR}/venv/bin/python ${GFK_DIR}/mainserver.py"
-        else
-            _exec_start="${INSTALL_DIR}/bin/gfk-client.sh"
-        fi
-    else
-        _svc_desc="Paqet Proxy Service"
-        _working_dir="${INSTALL_DIR}"
-        _exec_start="${INSTALL_DIR}/bin/paqet run -c ${INSTALL_DIR}/config.yaml"
-    fi
-
-    if [ "$HAS_SYSTEMD" = "true" ]; then
-        if [ "$_both_installed" = true ]; then
-            # Combined service for both backends
-            cat > /etc/systemd/system/paqctl.service << EOF
-[Unit]
-Description=${_svc_desc}
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=${_svc_type}
-WorkingDirectory=${_working_dir}
-ExecStart=${_exec_start}
-ExecStop=/usr/local/bin/paqctl stop
-ExecStopPost=/usr/local/bin/paqctl _remove-firewall
-RemainAfterExit=yes
-KillMode=mixed
-KillSignal=SIGTERM
-TimeoutStopSec=30
-LimitNOFILE=65535
-StandardOutput=journal
-StandardError=journal
-SyslogIdentifier=paqctl
-
-[Install]
-WantedBy=multi-user.target
-EOF
-        else
-            # Single backend service
-            cat > /etc/systemd/system/paqctl.service << EOF
-[Unit]
-Description=${_svc_desc}
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=${_svc_type}
-WorkingDirectory=${_working_dir}
-ExecStartPre=/usr/local/bin/paqctl _apply-firewall
-ExecStart=${_exec_start}
-ExecStopPost=/usr/local/bin/paqctl _remove-firewall
-Restart=on-failure
-RestartSec=5
-KillMode=mixed
-KillSignal=SIGTERM
-TimeoutStopSec=30
-LimitNOFILE=65535
-StandardOutput=journal
-StandardError=journal
-SyslogIdentifier=paqctl
-
-[Install]
-WantedBy=multi-user.target
-EOF
-        fi
-
-        systemctl daemon-reload 2>/dev/null || true
-        systemctl enable paqctl.service 2>/dev/null || true
-        log_success "Systemd service created and enabled"
-
-    elif command -v rc-update &>/dev/null; then
-        local _openrc_run
-        _openrc_run=$(command -v openrc-run 2>/dev/null || echo "/sbin/openrc-run")
-        cat > /etc/init.d/paqctl << EOF
-#!${_openrc_run}
-
-name="paqctl"
-description="${_svc_desc}"
-command="$(echo "${_exec_start}" | awk '{print $1}')"
-command_args="$(echo "${_exec_start}" | cut -d' ' -f2-)"
-if [ "\$command_args" = "\$command" ]; then command_args=""; fi
-command_background=true
-pidfile="/run/\${RC_SVCNAME}.pid"
-
-depend() {
-    need net
-    after firewall
-}
-
-start_pre() {
-    /usr/local/bin/paqctl _apply-firewall
-}
-
-stop_post() {
-    /usr/local/bin/paqctl _remove-firewall
-}
-EOF
-        if ! chmod +x /etc/init.d/paqctl; then
-            log_error "Failed to make init script executable"
-            return 1
-        fi
-        rc-update add paqctl default 2>/dev/null || true
-        log_success "OpenRC service created and enabled"
-
-    elif [ -d /etc/init.d ]; then
-        cat > /etc/init.d/paqctl << SYSV
-#!/bin/bash
-### BEGIN INIT INFO
-# Provides:          paqctl
-# Required-Start:    \$remote_fs \$network \$syslog
-# Required-Stop:     \$remote_fs \$network \$syslog
-# Default-Start:     2 3 4 5
-# Default-Stop:      0 1 6
-# Short-Description: ${_svc_desc}
-### END INIT INFO
-
-case "\$1" in
-    start)
-        /usr/local/bin/paqctl _apply-firewall
-        ${_exec_start} &
-        _pid=\$!
-        sleep 1
-        if kill -0 "\$_pid" 2>/dev/null; then
-            echo \$_pid > /run/paqctl.pid
-        else
-            echo "Failed to start paqet"
-            /usr/local/bin/paqctl _remove-firewall
-            exit 1
-        fi
-        ;;
-    stop)
-        if [ -f /run/paqctl.pid ]; then
-            _pid=\$(cat /run/paqctl.pid)
-            kill "\$_pid" 2>/dev/null
-            _count=0
-            while kill -0 "\$_pid" 2>/dev/null && [ \$_count -lt 10 ]; do
-                sleep 1
-                _count=\$((_count + 1))
-            done
-            kill -0 "\$_pid" 2>/dev/null && kill -9 "\$_pid" 2>/dev/null
-            rm -f /run/paqctl.pid
-        fi
-        /usr/local/bin/paqctl _remove-firewall
-        ;;
-    restart)
-        \$0 stop
-        sleep 1
-        \$0 start
-        ;;
-    status)
-        [ -f /run/paqctl.pid ] && kill -0 "\$(cat /run/paqctl.pid)" 2>/dev/null && echo "Running" || echo "Stopped"
-        ;;
-    *)
-        echo "Usage: \$0 {start|stop|restart|status}"
-        exit 1
-        ;;
-esac
-SYSV
-        if ! chmod +x /etc/init.d/paqctl; then
-            log_error "Failed to make init script executable"
-            return 1
-        fi
-        if command -v update-rc.d &>/dev/null; then
-            update-rc.d paqctl defaults 2>/dev/null || true
-        elif command -v chkconfig &>/dev/null; then
-            chkconfig paqctl on 2>/dev/null || true
-        fi
-        log_success "SysVinit service created and enabled"
-
-    else
-        log_warn "Could not set up auto-start. You can start paqet manually with: sudo paqctl start"
-    fi
-}
-
-setup_logrotate() {
-    # Only set up if logrotate is available
-    command -v logrotate &>/dev/null || return 0
-
-    log_info "Setting up log rotation..."
-
-    cat > /etc/logrotate.d/paqctl << 'LOGROTATE'
-/var/log/paqctl.log
-/var/log/paqet-backend.log
-/var/log/gfk-backend.log
-/var/log/xray.log
-{
-    daily
-    rotate 7
-    compress
-    delaycompress
-    missingok
-    notifempty
-    create 0640 root root
-    sharedscripts
-    postrotate
-        # Signal processes to reopen logs if needed
-        systemctl reload paqctl.service 2>/dev/null || true
-    endscript
-}
-LOGROTATE
-
-    log_success "Log rotation configured (7 days, compressed)"
-}
-
-#═══════════════════════════════════════════════════════════════════════
-# Management Script (Embedded)
+# Management Script
 #═══════════════════════════════════════════════════════════════════════
 
 create_management_script() {
+    mkdir -p "$INSTALL_DIR/bin" "$INSTALL_DIR/backups" || { log_error "Failed to create $INSTALL_DIR"; return 1; }
+    chmod 700 "$INSTALL_DIR/backups" 2>/dev/null || true
     local tmp_script
     tmp_script=$(mktemp "$INSTALL_DIR/paqctl.XXXXXXXX") || { log_error "Failed to create temp file"; return 1; }
     cat > "$tmp_script" << 'MANAGEMENT'
@@ -2385,22 +216,21 @@ create_management_script() {
 
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 
-VERSION="1.1.0"
+VERSION="1.1.1"
 
-# Pinned versions for stability (update these after testing new releases)
-PAQET_VERSION_PINNED="v1.0.0-alpha.20"
+# Pinned versions for stability (update these after testing new releases).
+# paqet releases are not compatible with each other: server and clients need the same one.
+PAQET_VERSION_PINNED="v1.0.0-alpha.21"
 XRAY_VERSION_PINNED="v26.2.4"
-GFK_VERSION_PINNED="v1.0.0"
 
 INSTALL_DIR="REPLACE_ME_INSTALL_DIR"
 BACKUP_DIR="$INSTALL_DIR/backups"
 PAQET_REPO="hanselime/paqet"
-PAQET_API_URL="https://api.github.com/repos/${PAQET_REPO}/releases/latest"
 GFK_REPO="SamNet-dev/paqctl"
 GFK_BRANCH="main"
 GFK_RAW_URL="https://raw.githubusercontent.com/${GFK_REPO}/${GFK_BRANCH}/gfk"
 GFK_DIR="$INSTALL_DIR/gfk"
-MICROSOCKS_REPO="rofl0r/microsocks"
+_BACKUP_FILES="config.yaml settings.conf gfk/parameters.py gfk/cert.pem gfk/key.pem"
 
 # Colors
 RED='\033[0;31m'
@@ -2414,7 +244,7 @@ DIM='\033[2m'
 NC='\033[0m'
 
 # Input validation helpers
-_validate_port() { [[ "$1" =~ ^[0-9]+$ ]] && [ "$1" -ge 1 ] && [ "$1" -le 65535 ]; }
+_validate_port() { [[ "$1" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$1" -le 65535 ]; }
 _validate_ip() {
     [[ "$1" =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]] || return 1
     local IFS='.'; set -- $1
@@ -2422,65 +252,92 @@ _validate_ip() {
 }
 _validate_mac() { [[ "$1" =~ ^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$ ]]; }
 _validate_iface() { [[ "$1" =~ ^[a-zA-Z0-9._-]+$ ]] && [ ${#1} -le 64 ]; }
-# Safe string length check - prevents DoS via extremely long inputs
-_check_length() { [ ${#1} -le "${2:-256}" ]; }
-
+_validate_secret() { [[ "$1" =~ ^[A-Za-z0-9._~+/=@:,#%^*-]+$ ]] && [ ${#1} -le 256 ]; }
+_validate_hostport() {
+    [[ "$1" =~ ^([0-9A-Za-z._-]+|\[[0-9a-fA-F:]+\]):([0-9]+)$ ]] && _validate_port "${BASH_REMATCH[2]}"
+}
+_validate_mappings() {
+    local _pair _seen=","
+    [[ "$1" =~ ^[0-9]+:[0-9]+(,[0-9]+:[0-9]+)*$ ]] || return 1
+    for _pair in ${1//,/ }; do
+        _validate_port "${_pair%%:*}" && _validate_port "${_pair##*:}" || return 1
+        # Each local port can only lead to one target
+        [[ "$_seen" == *",${_pair%%:*},"* ]] && return 1
+        _seen="${_seen}${_pair%%:*},"
+    done
+}
+# The tunnel only accepts incoming packets that carry both ACK and PSH
+_validate_gfk_flags() { [[ "$1" =~ ^[FSRPAUEC]+$ ]] && [[ "$1" == *A* ]] && [[ "$1" == *P* ]]; }
+# Which backends are installed, and how services run on this system
+_paqet_installed() { [ -f "$INSTALL_DIR/bin/paqet" ]; }
+_gfk_installed() {
+    if [ "$ROLE" = "server" ]; then [ -f "$GFK_DIR/quic_server.py" ]; else [ -f "$GFK_DIR/quic_client.py" ]; fi
+}
+_both_installed() { _paqet_installed && _gfk_installed; }
+_use_systemd() { command -v systemctl &>/dev/null && [ -d /run/systemd/system ]; }
+# True when this process was started by the paqctl service itself (it must not call the service manager again)
+_in_service() { [ -n "${PAQCTL_IN_SERVICE:-}" ] || grep -qs '/paqctl\.service' /proc/self/cgroup; }
+# A terminal is needed to ask questions
+_has_tty() { { : < /dev/tty; } 2>/dev/null; }
+_is_private_ip() { [[ "$1" =~ ^(10\.|127\.|192\.168\.|169\.254\.|172\.(1[6-9]|2[0-9]|3[01])\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.) ]]; }
+# Address clients must use. Cloud servers often only have a private address on the interface.
+_public_ip() {
+    local _ip="$1" _pub
+    if [ -z "$_ip" ] || _is_private_ip "$_ip"; then
+        _pub=$(curl -s --max-time 5 https://api.ipify.org 2>/dev/null || true)
+        _validate_ip "$_pub" && _ip="$_pub"
+    fi
+    printf '%s' "$_ip"
+}
+# Local port of the GFK SOCKS5 mapping on the client
+_gfk_socks_port() {
+    local _m="${GFK_PORT_MAPPINGS:-14000:443}"
+    printf '%s' "${GFK_SOCKS_VIO_PORT:-${_m%%:*}}"
+}
+_yaml_value() {
+    sed -n "s/^[[:space:]]*$1:[[:space:]]*\"\{0,1\}\([^\"]*\)\"\{0,1\}[[:space:]]*\$/\1/p" "$INSTALL_DIR/config.yaml" 2>/dev/null | head -1
+}
 # Network auto-detection
 detect_network() {
     log_info "Auto-detecting network configuration..."
+    DETECTED_IFACE=""; DETECTED_IP=""; DETECTED_GATEWAY=""; DETECTED_GW_MAC=""
 
-    # Default interface - handle both standard "via X dev Y" and OpenVZ "dev Y scope link" formats
-    # Standard: "default via 192.168.1.1 dev eth0" -> $5 = eth0
-    # OpenVZ:   "default dev venet0 scope link"   -> $3 = venet0
-    local _route_line
-    _route_line=$(ip route show default 2>/dev/null | head -1)
-    if [[ "$_route_line" == *" via "* ]]; then
-        # Standard format with gateway
-        DETECTED_IFACE=$(echo "$_route_line" | awk '{print $5}')
-    elif [[ "$_route_line" == *" dev "* ]]; then
-        # OpenVZ/direct format without gateway
-        DETECTED_IFACE=$(echo "$_route_line" | awk '{print $3}')
-    fi
+    # Formats: "default via 192.168.1.1 dev eth0", "default nhid 7 via 192.168.1.1 dev eth0",
+    # "default via inet6 fe80::1 dev eth0" and "default dev venet0 scope link" (OpenVZ, no gateway)
+    local _route _src
+    _route=$(ip -4 route show default 2>/dev/null | awk '/ dev /{print; exit}' || true)
+    DETECTED_IFACE=$(echo "$_route" | awk '{for (i=1; i<NF; i++) if ($i=="dev") {print $(i+1); exit}}')
+    DETECTED_GATEWAY=$(echo "$_route" | awk '{for (i=1; i<NF; i++) if ($i=="via") {print ($(i+1)=="inet6" ? $(i+2) : $(i+1)); exit}}')
 
     # Validate detected interface exists
     if [ -n "$DETECTED_IFACE" ] && ! ip link show "$DETECTED_IFACE" &>/dev/null; then
         DETECTED_IFACE=""
     fi
-
     if [ -z "$DETECTED_IFACE" ]; then
-        # Note: grep -v returns exit 1 if no matches, so we add || true for pipefail
-        DETECTED_IFACE=$(ip -o link show 2>/dev/null | awk -F': ' '{gsub(/ /,"",$2); print $2}' | { grep -vE '^(lo|docker[0-9]|br-|veth|virbr|tun|tap|wg)' || true; } | head -1)
+        DETECTED_IFACE=$(ip -o link show 2>/dev/null | awk -F': ' '{sub(/@.*/,"",$2); gsub(/ /,"",$2); print $2}' | { grep -vE '^(lo|docker[0-9]|br-|veth|virbr|tun|tap|wg)' || true; } | head -1 || true)
     fi
 
-    # Local IP - wrap entire pipeline to prevent pipefail exit
-    if [ -n "$DETECTED_IFACE" ]; then
-        # Note: wrap in subshell with || true to handle cases where interface is invalid or has no IP
-        DETECTED_IP=$( (ip -4 addr show "$DETECTED_IFACE" 2>/dev/null | awk '/inet /{print $2}' | cut -d/ -f1 | { grep -o '[0-9.]*' || true; } | head -1) || true )
+    # Local IP: the source address of the default route, then the first address of the interface
+    _src=$(ip -4 route get 1.1.1.1 2>/dev/null | awk -v dev="$DETECTED_IFACE" '{for (i=1; i<NF; i++) {if ($i=="dev") d=$(i+1); if ($i=="src") s=$(i+1)}} END {if (d==dev) print s}' || true)
+    if _validate_ip "$_src"; then
+        DETECTED_IP="$_src"
+    elif [ -n "$DETECTED_IFACE" ]; then
+        DETECTED_IP=$(ip -4 addr show dev "$DETECTED_IFACE" 2>/dev/null | awk '/inet /{sub(/\/.*/,"",$2); print $2; exit}' || true)
     fi
     if [ -z "$DETECTED_IP" ]; then
-        DETECTED_IP=$(hostname -I 2>/dev/null | awk '{print $1}')
-        [ -z "$DETECTED_IP" ] && DETECTED_IP=$(ip -4 addr show scope global 2>/dev/null | awk '/inet /{gsub(/\/.*/, "", $2); print $2; exit}')
-    fi
-
-    # Gateway IP - handle OpenVZ format (may not have gateway)
-    if [[ "$_route_line" == *" via "* ]]; then
-        DETECTED_GATEWAY=$(echo "$_route_line" | awk '{print $3}')
-    else
-        DETECTED_GATEWAY=""
+        DETECTED_IP=$(ip -4 addr show scope global 2>/dev/null | awk '/inet /{sub(/\/.*/,"",$2); print $2; exit}' || true)
     fi
 
     # Gateway MAC
-    DETECTED_GW_MAC=""
     if [ -n "$DETECTED_GATEWAY" ]; then
-        DETECTED_GW_MAC=$(ip neigh show "$DETECTED_GATEWAY" 2>/dev/null | awk '/lladdr/{print $5; exit}')
+        DETECTED_GW_MAC=$(ip neigh show "$DETECTED_GATEWAY" 2>/dev/null | awk '{for (i=1; i<NF; i++) if ($i=="lladdr") {print $(i+1); exit}}' || true)
         if [ -z "$DETECTED_GW_MAC" ]; then
             ping -c 1 -W 2 "$DETECTED_GATEWAY" &>/dev/null || true
             sleep 1
-            DETECTED_GW_MAC=$(ip neigh show "$DETECTED_GATEWAY" 2>/dev/null | awk '/lladdr/{print $5; exit}')
+            DETECTED_GW_MAC=$(ip neigh show "$DETECTED_GATEWAY" 2>/dev/null | awk '{for (i=1; i<NF; i++) if ($i=="lladdr") {print $(i+1); exit}}' || true)
         fi
         if [ -z "$DETECTED_GW_MAC" ] && command -v arp &>/dev/null; then
-            # Note: grep returns exit 1 if no matches, so we add || true for pipefail
-            DETECTED_GW_MAC=$(arp -n "$DETECTED_GATEWAY" 2>/dev/null | { grep -oE '([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}' || true; } | head -1)
+            DETECTED_GW_MAC=$(arp -n "$DETECTED_GATEWAY" 2>/dev/null | { grep -oE '([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}' || true; } | head -1 || true)
         fi
     fi
 
@@ -2526,31 +383,36 @@ _load_settings() {
             GFK_TCP_FLAGS) [[ "$value" =~ ^[FSRPAUEC]+$ ]] && GFK_TCP_FLAGS="$value" ;;
             TELEGRAM_BOT_TOKEN) TELEGRAM_BOT_TOKEN="$value" ;;
             TELEGRAM_CHAT_ID) TELEGRAM_CHAT_ID="$value" ;;
-            TELEGRAM_INTERVAL) [[ "$value" =~ ^[0-9]+$ ]] && TELEGRAM_INTERVAL="$value" ;;
+            TELEGRAM_INTERVAL) [[ "$value" =~ ^[0-9]+$ ]] && TELEGRAM_INTERVAL="$((10#$value))" ;;
             TELEGRAM_ENABLED) TELEGRAM_ENABLED="$value" ;;
             TELEGRAM_ALERTS_ENABLED) TELEGRAM_ALERTS_ENABLED="$value" ;;
             TELEGRAM_DAILY_SUMMARY) TELEGRAM_DAILY_SUMMARY="$value" ;;
             TELEGRAM_WEEKLY_SUMMARY) TELEGRAM_WEEKLY_SUMMARY="$value" ;;
             TELEGRAM_SERVER_LABEL) TELEGRAM_SERVER_LABEL="$value" ;;
-            TELEGRAM_START_HOUR) [[ "$value" =~ ^[0-9]+$ ]] && TELEGRAM_START_HOUR="$value" ;;
+            TELEGRAM_START_HOUR) [[ "$value" =~ ^[0-9]+$ ]] && TELEGRAM_START_HOUR="$((10#$value))" ;;
             ROUTING_MODE) ROUTING_MODE="$value" ;;
-            FORWARD_PORT) FORWARD_PORT="$value" ;;
+            FORWARD_PORT) [[ "$value" =~ ^[0-9]+$ ]] && FORWARD_PORT="$value" ;;
             FORWARD_TARGET) FORWARD_TARGET="$value" ;;
             KCP_PROFILE) KCP_PROFILE="$value" ;;
-            KCP_CONN) KCP_CONN="$value" ;;
-            KCP_MTU) KCP_MTU="$value" ;;
-            KCP_SNDWND) KCP_SNDWND="$value" ;;
-            KCP_RCVWND) KCP_RCVWND="$value" ;;
-            KCP_NODELAY) KCP_NODELAY="$value" ;;
-            KCP_INTERVAL) KCP_INTERVAL="$value" ;;
-            KCP_RESEND) KCP_RESEND="$value" ;;
-            KCP_NOCONGESTION) KCP_NOCONGESTION="$value" ;;
-            KCP_SOCKBUF) KCP_SOCKBUF="$value" ;;
-            KCP_SMUXBUF) KCP_SMUXBUF="$value" ;;
+            KCP_CONN) [[ "$value" =~ ^[0-9]+$ ]] && KCP_CONN="$value" ;;
+            KCP_MTU) [[ "$value" =~ ^[0-9]+$ ]] && KCP_MTU="$value" ;;
+            KCP_SNDWND) [[ "$value" =~ ^[0-9]+$ ]] && KCP_SNDWND="$value" ;;
+            KCP_RCVWND) [[ "$value" =~ ^[0-9]+$ ]] && KCP_RCVWND="$value" ;;
+            KCP_NODELAY) [[ "$value" =~ ^[0-9]+$ ]] && KCP_NODELAY="$value" ;;
+            KCP_INTERVAL) [[ "$value" =~ ^[0-9]+$ ]] && KCP_INTERVAL="$value" ;;
+            KCP_RESEND) [[ "$value" =~ ^[0-9]+$ ]] && KCP_RESEND="$value" ;;
+            KCP_NOCONGESTION) [[ "$value" =~ ^[0-9]+$ ]] && KCP_NOCONGESTION="$value" ;;
+            KCP_SOCKBUF) [[ "$value" =~ ^[0-9]+$ ]] && KCP_SOCKBUF="$value" ;;
+            KCP_SMUXBUF) [[ "$value" =~ ^[0-9]+$ ]] && KCP_SMUXBUF="$value" ;;
             TURBO_ENABLED) TURBO_ENABLED="$value" ;;
             WATCHDOG_ENABLED) WATCHDOG_ENABLED="$value" ;;
         esac
     done < <(grep '^[A-Z_][A-Z_0-9]*=' "$INSTALL_DIR/settings.conf")
+    # The key in config.yaml is the one paqet really uses
+    local _key
+    _key=$(_yaml_value key)
+    [ -n "$_key" ] && ENCRYPTION_KEY="$_key"
+    return 0
 }
 
 # Load settings
@@ -2584,6 +446,9 @@ XRAY_PANEL_DETECTED=${XRAY_PANEL_DETECTED:-false}
 MICROSOCKS_PORT=${MICROSOCKS_PORT:-}
 GFK_SERVER_IP=${GFK_SERVER_IP:-}
 GFK_TCP_FLAGS=${GFK_TCP_FLAGS:-AP}
+ROUTING_MODE=${ROUTING_MODE:-socks5}
+TURBO_ENABLED=${TURBO_ENABLED:-false}
+WATCHDOG_ENABLED=${WATCHDOG_ENABLED:-false}
 
 # Ensure root
 if [ "$EUID" -ne 0 ]; then
@@ -2596,33 +461,6 @@ log_success() { echo -e "${GREEN}[✓]${NC} $1"; }
 log_warn()    { echo -e "${YELLOW}[!]${NC} $1"; }
 log_error()   { echo -e "${RED}[✗]${NC} $1"; }
 
-# Retry helper with exponential backoff for API requests
-_curl_with_retry() {
-    local url="$1"
-    local max_attempts="${2:-3}"
-    local attempt=1
-    local delay=2
-    local response=""
-    while [ $attempt -le $max_attempts ]; do
-        response=$(curl -s --max-time 15 "$url" 2>/dev/null)
-        if [ -n "$response" ]; then
-            if echo "$response" | grep -q '"message".*rate limit'; then
-                log_warn "API rate limited, waiting ${delay}s..."
-                sleep $delay
-                delay=$((delay * 2))
-                attempt=$((attempt + 1))
-                continue
-            fi
-            echo "$response"
-            return 0
-        fi
-        [ $attempt -lt $max_attempts ] && sleep $delay
-        delay=$((delay * 2))
-        attempt=$((attempt + 1))
-    done
-    return 1
-}
-
 _validate_version_tag() {
     # Strict validation: only allow vX.Y.Z or X.Y.Z format with optional -suffix
     [[ "$1" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9._-]+)?$ ]]
@@ -2632,14 +470,20 @@ _validate_version_tag() {
 _sed_escape() { printf '%s\n' "$1" | sed 's/[&/\]/\\&/g'; }
 _safe_update_setting() {
     local key="$1" value="$2" file="$3"
-    [ ! -f "$file" ] && touch "$file" 2>/dev/null
+    value=$(printf '%s' "$value" | tr -d '"$`\\\n\r')
+    [ ! -f "$file" ] && (umask 077; touch "$file") 2>/dev/null
     if grep -q "^${key}=" "$file" 2>/dev/null; then
         local escaped_value
         escaped_value=$(_sed_escape "$value")
-        sed "s/^${key}=.*/${key}=\"${escaped_value}\"/" "$file" > "$file.tmp" 2>/dev/null && mv "$file.tmp" "$file" || true
+        if (umask 077; sed "s/^${key}=.*/${key}=\"${escaped_value}\"/" "$file" > "$file.tmp") 2>/dev/null && [ -s "$file.tmp" ]; then
+            mv "$file.tmp" "$file"
+        else
+            rm -f "$file.tmp"
+        fi
     else
         echo "${key}=\"${value}\"" >> "$file" 2>/dev/null || true
     fi
+    chmod 600 "$file" 2>/dev/null || true
 }
 
 print_header() {
@@ -2656,64 +500,52 @@ print_header() {
 #═══════════════════════════════════════════════════════════════════════
 
 save_settings() {
-    local _tg_token="${TELEGRAM_BOT_TOKEN:-}"
-    local _tg_chat="${TELEGRAM_CHAT_ID:-}"
-    local _tg_interval="${TELEGRAM_INTERVAL:-6}"
-    local _tg_enabled="${TELEGRAM_ENABLED:-false}"
-    local _tg_alerts="${TELEGRAM_ALERTS_ENABLED:-true}"
-    local _tg_daily="${TELEGRAM_DAILY_SUMMARY:-true}"
-    local _tg_weekly="${TELEGRAM_WEEKLY_SUMMARY:-true}"
-    local _tg_label="${TELEGRAM_SERVER_LABEL:-}"
-    local _tg_start_hour="${TELEGRAM_START_HOUR:-0}"
-    # Sanitize sensitive values - remove shell metacharacters and control chars
-    _sanitize_value() {
-        printf '%s' "$1" | tr -d '"$`\\'\''(){}[]<>|;&!\n\r\t'
-    }
-    local _safe_key; _safe_key=$(_sanitize_value "${ENCRYPTION_KEY:-}")
-    local _safe_auth; _safe_auth=$(_sanitize_value "${GFK_AUTH_CODE:-}")
+    # Values are data, never shell code: drop quotes, $, backtick, backslash, ( and control characters
+    _clean() { printf '%s' "${1:-}" | tr -d '"$`\\(\000-\037'; }
     local _tmp
     _tmp=$(mktemp "$INSTALL_DIR/settings.conf.XXXXXXXX") || { log_error "Failed to create temp file"; return 1; }
-    (umask 077; cat > "$_tmp" << SEOF
+    # A full disk must not replace the settings with an empty file
+    if ! cat > "$_tmp" << SEOF || ! grep -q '^WATCHDOG_ENABLED=' "$_tmp" 2>/dev/null
 BACKEND="${BACKEND:-paqet}"
 ROLE="${ROLE}"
 PAQET_VERSION="${PAQET_VERSION:-unknown}"
 PAQCTL_VERSION="${VERSION}"
 LISTEN_PORT="${LISTEN_PORT:-}"
 SOCKS_PORT="${SOCKS_PORT:-}"
-INTERFACE="${INTERFACE:-}"
-LOCAL_IP="${LOCAL_IP:-}"
-GATEWAY_MAC="${GATEWAY_MAC:-}"
-ENCRYPTION_KEY="${_safe_key}"
+INTERFACE="$(_clean "$INTERFACE")"
+LOCAL_IP="$(_clean "$LOCAL_IP")"
+GATEWAY_MAC="$(_clean "$GATEWAY_MAC")"
+ENCRYPTION_KEY="$(_clean "$ENCRYPTION_KEY")"
 PAQET_TCP_LOCAL_FLAG="${PAQET_TCP_LOCAL_FLAG:-PA}"
 PAQET_TCP_REMOTE_FLAG="${PAQET_TCP_REMOTE_FLAG:-PA}"
-REMOTE_SERVER="${REMOTE_SERVER:-}"
+REMOTE_SERVER="$(_clean "$REMOTE_SERVER")"
 GFK_VIO_PORT="${GFK_VIO_PORT:-}"
 GFK_VIO_CLIENT_PORT="${GFK_VIO_CLIENT_PORT:-}"
 GFK_QUIC_PORT="${GFK_QUIC_PORT:-}"
 GFK_QUIC_CLIENT_PORT="${GFK_QUIC_CLIENT_PORT:-}"
-GFK_AUTH_CODE="${_safe_auth}"
-GFK_PORT_MAPPINGS="${GFK_PORT_MAPPINGS:-}"
+GFK_AUTH_CODE="$(_clean "$GFK_AUTH_CODE")"
+GFK_PORT_MAPPINGS="$(_clean "$GFK_PORT_MAPPINGS")"
 GFK_SOCKS_PORT="${GFK_SOCKS_PORT:-}"
 GFK_SOCKS_VIO_PORT="${GFK_SOCKS_VIO_PORT:-}"
 XRAY_PANEL_DETECTED="${XRAY_PANEL_DETECTED:-false}"
 MICROSOCKS_PORT="${MICROSOCKS_PORT:-}"
-GFK_SERVER_IP="${GFK_SERVER_IP:-}"
+GFK_SERVER_IP="$(_clean "$GFK_SERVER_IP")"
 GFK_TCP_FLAGS="${GFK_TCP_FLAGS:-AP}"
-TELEGRAM_BOT_TOKEN="${_tg_token}"
-TELEGRAM_CHAT_ID="${_tg_chat}"
-TELEGRAM_INTERVAL=${_tg_interval}
-TELEGRAM_ENABLED=${_tg_enabled}
-TELEGRAM_ALERTS_ENABLED=${_tg_alerts}
-TELEGRAM_DAILY_SUMMARY=${_tg_daily}
-TELEGRAM_WEEKLY_SUMMARY=${_tg_weekly}
-TELEGRAM_SERVER_LABEL="${_tg_label}"
-TELEGRAM_START_HOUR=${_tg_start_hour}
+TELEGRAM_BOT_TOKEN="$(_clean "$TELEGRAM_BOT_TOKEN")"
+TELEGRAM_CHAT_ID="$(_clean "$TELEGRAM_CHAT_ID")"
+TELEGRAM_INTERVAL=${TELEGRAM_INTERVAL:-6}
+TELEGRAM_ENABLED=${TELEGRAM_ENABLED:-false}
+TELEGRAM_ALERTS_ENABLED=${TELEGRAM_ALERTS_ENABLED:-true}
+TELEGRAM_DAILY_SUMMARY=${TELEGRAM_DAILY_SUMMARY:-true}
+TELEGRAM_WEEKLY_SUMMARY=${TELEGRAM_WEEKLY_SUMMARY:-true}
+TELEGRAM_SERVER_LABEL="$(_clean "$TELEGRAM_SERVER_LABEL")"
+TELEGRAM_START_HOUR=${TELEGRAM_START_HOUR:-0}
 ROUTING_MODE="${ROUTING_MODE:-socks5}"
 FORWARD_PORT="${FORWARD_PORT:-14000}"
-FORWARD_TARGET="${FORWARD_TARGET:-127.0.0.1:80}"
+FORWARD_TARGET="$(_clean "${FORWARD_TARGET:-127.0.0.1:80}")"
 KCP_PROFILE="${KCP_PROFILE:-standard}"
 KCP_CONN="${KCP_CONN:-2}"
-KCP_MTU="${KCP_MTU:-1350}"
+KCP_MTU="${KCP_MTU:-1200}"
 KCP_SNDWND="${KCP_SNDWND:-1024}"
 KCP_RCVWND="${KCP_RCVWND:-1024}"
 KCP_NODELAY="${KCP_NODELAY:-0}"
@@ -2725,13 +557,17 @@ KCP_SMUXBUF="${KCP_SMUXBUF:-4194304}"
 TURBO_ENABLED="${TURBO_ENABLED:-false}"
 WATCHDOG_ENABLED="${WATCHDOG_ENABLED:-false}"
 SEOF
-    )
+    then
+        log_error "Failed to save settings (is the disk full?). The old settings are unchanged."
+        rm -f "$_tmp"
+        return 1
+    fi
+    chmod 600 "$_tmp" 2>/dev/null
     if ! mv "$_tmp" "$INSTALL_DIR/settings.conf"; then
         log_error "Failed to save settings"
         rm -f "$_tmp"
         return 1
     fi
-    chmod 600 "$INSTALL_DIR/settings.conf" 2>/dev/null
 }
 
 #═══════════════════════════════════════════════════════════════════════
@@ -2750,7 +586,7 @@ detect_arch() {
         mipsel|mipsle) echo "mipsle" ;;
         mips) echo "mips" ;;
         *)
-            log_error "Unsupported architecture: $arch"
+            log_error "Unsupported architecture: $arch" >&2
             return 1
             ;;
     esac
@@ -2769,7 +605,7 @@ download_paqet() {
 
     mkdir -p "$INSTALL_DIR/bin" || { log_error "Failed to create directory"; return 1; }
     local tmp_file
-    tmp_file=$(mktemp "/tmp/paqet-download-XXXXXXXX.${ext}") || { log_error "Failed to create temp file"; return 1; }
+    tmp_file=$(mktemp "/tmp/paqet-download-XXXXXXXX") || { log_error "Failed to create temp file"; return 1; }
 
     # Try curl first, fallback to wget
     local download_ok=false
@@ -2822,10 +658,8 @@ download_paqet() {
         return 1
     fi
 
-    # Stop paqet if running to avoid "Text file busy" error
-    pkill -f "$INSTALL_DIR/bin/paqet" 2>/dev/null || true
-    sleep 1
-
+    # A running paqet keeps the old file open, so remove it first ("Text file busy")
+    rm -f "$INSTALL_DIR/bin/paqet"
     if ! cp "$found_binary" "$INSTALL_DIR/bin/paqet"; then
         log_error "Failed to copy paqet binary"
         rm -f "$tmp_file"; rm -rf "$tmp_extract"
@@ -2846,182 +680,222 @@ download_paqet() {
 # GFK Helper Functions (management script)
 #═══════════════════════════════════════════════════════════════════════
 
+_toggle_autostart() {
+    local _on="$1"
+    if _use_systemd; then
+        if [ -z "$_on" ]; then
+            if systemctl is-enabled paqctl.service &>/dev/null; then _on=disable; else _on=enable; fi
+        fi
+        systemctl "$_on" paqctl.service 2>/dev/null || { log_error "Could not change auto-start"; return 1; }
+    elif command -v rc-update &>/dev/null; then
+        if [ -z "$_on" ]; then
+            if rc-update show default 2>/dev/null | grep -q paqctl; then _on=disable; else _on=enable; fi
+        fi
+        if [ "$_on" = enable ]; then rc-update add paqctl default &>/dev/null; else rc-update del paqctl default &>/dev/null; fi
+    else
+        log_warn "Auto-start can only be changed with systemd or OpenRC."
+        return 1
+    fi
+    if [ "$_on" = enable ]; then log_success "Auto-start on boot ENABLED"; else log_info "Auto-start on boot DISABLED"; fi
+}
+
+_start_all() {
+    rm -f "$INSTALL_DIR/.stopped-paqet" "$INSTALL_DIR/.stopped-gfk"
+    if ! _both_installed; then start_paqet; return; fi
+    local _rc=0
+    start_paqet_backend || _rc=1
+    start_gfk_backend || _rc=1
+    return $_rc
+}
+
+# Install packages with the system's package manager. Prints the reason when it fails.
+_pkg_install() {
+    local _out
+    if command -v apt-get &>/dev/null; then
+        # Fresh systems have no package lists yet
+        [ -z "${_APT_UPDATED:-}" ] && { apt-get update -q &>/dev/null; _APT_UPDATED=1; }
+        _out=$(DEBIAN_FRONTEND=noninteractive apt-get install -y -q "$@" 2>&1 < /dev/null) && return 0
+    elif command -v dnf &>/dev/null; then _out=$(dnf install -y -q "$@" 2>&1 < /dev/null) && return 0
+    elif command -v yum &>/dev/null; then _out=$(yum install -y -q "$@" 2>&1 < /dev/null) && return 0
+    elif command -v apk &>/dev/null; then _out=$(apk add --no-cache "$@" 2>&1 < /dev/null) && return 0
+    elif command -v pacman &>/dev/null; then _out=$(pacman -Sy --needed --noconfirm "$@" 2>&1 < /dev/null) && return 0
+    elif command -v zypper &>/dev/null; then _out=$(zypper --non-interactive install "$@" 2>&1 < /dev/null) && return 0
+    else _out="No supported package manager found"
+    fi
+    log_warn "Could not install $*: $(echo "$_out" | grep -v '^$' | tail -1)"
+    return 1
+}
+
+# Newest usable Python (GFK needs 3.10 or newer)
+_find_python() {
+    local _py
+    for _py in python3 python3.14 python3.13 python3.12 python3.11 python3.10; do
+        if command -v "$_py" &>/dev/null && "$_py" -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null; then
+            echo "$_py"
+            return 0
+        fi
+    done
+    return 1
+}
+
 install_python_deps() {
     log_info "Installing Python dependencies..."
+    local VENV_DIR="$INSTALL_DIR/venv" _py _out
     if ! command -v python3 &>/dev/null; then
-        if command -v apt-get &>/dev/null; then apt-get install -y python3 2>/dev/null
-        elif command -v dnf &>/dev/null; then dnf install -y python3 2>/dev/null
-        elif command -v yum &>/dev/null; then yum install -y python3 2>/dev/null
-        elif command -v apk &>/dev/null; then apk add python3 2>/dev/null
+        if command -v pacman &>/dev/null; then _pkg_install python; else _pkg_install python3; fi
+    fi
+    if ! _py=$(_find_python); then
+        # RHEL 9 and openSUSE Leap have newer versions as extra packages
+        if command -v zypper &>/dev/null; then
+            _pkg_install python311 &>/dev/null
+        elif command -v dnf &>/dev/null; then
+            _pkg_install python3.12 &>/dev/null || _pkg_install python3.11 &>/dev/null
+        fi
+        if ! _py=$(_find_python); then
+            log_error "GFK needs Python 3.10 or newer. Found: $(python3 --version 2>&1 | head -1). Use a newer system, or the paqet backend."
+            return 1
         fi
     fi
-    # Verify Python 3.10+ (required for GFK)
-    local pyver pymajor pyminor
-    pyver=$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")' 2>/dev/null || echo "0.0")
-    pymajor=$(echo "$pyver" | cut -d. -f1)
-    pyminor=$(echo "$pyver" | cut -d. -f2)
-    if [ "$pymajor" -lt 3 ] || { [ "$pymajor" -eq 3 ] && [ "$pyminor" -lt 10 ]; }; then
-        log_error "Python 3.10+ required, found $pyver"
+
+    # Use a venv (recreate it if broken or incomplete)
+    if ! "$VENV_DIR/bin/python" -m pip --version &>/dev/null; then
+        rm -rf "$VENV_DIR"
+        if ! "$_py" -m venv "$VENV_DIR" &>/dev/null; then
+            rm -rf "$VENV_DIR"
+            if command -v apt-get &>/dev/null; then
+                _pkg_install "python$("$_py" -c 'import sys; print("%d.%d" % sys.version_info[:2])')-venv" || _pkg_install python3-venv
+            elif command -v apk &>/dev/null; then
+                _pkg_install py3-pip
+            elif ! command -v pacman &>/dev/null; then
+                _pkg_install python3-pip
+            fi
+            if ! _out=$("$_py" -m venv "$VENV_DIR" 2>&1); then
+                log_error "Failed to create the Python environment: $(echo "$_out" | tail -1)"
+                rm -rf "$VENV_DIR"
+                return 1
+            fi
+        fi
+    fi
+    "$VENV_DIR/bin/python" -m pip install --quiet --upgrade pip &>/dev/null || true
+    if ! _out=$("$VENV_DIR/bin/python" -m pip install --quiet scapy aioquic 2>&1); then
+        log_error "Failed to install Python packages: $(echo "$_out" | tail -1)"
         return 1
     fi
-    # Install python3-venv (version-specific for apt, generic for others)
-    if command -v apt-get &>/dev/null; then
-        apt-get install -y "python${pyver}-venv" 2>/dev/null || apt-get install -y python3-venv 2>/dev/null
-    elif command -v dnf &>/dev/null; then
-        dnf install -y python3-pip 2>/dev/null  # dnf includes venv in python3
-    elif command -v yum &>/dev/null; then
-        yum install -y python3-pip 2>/dev/null
-    elif command -v apk &>/dev/null; then
-        apk add py3-pip 2>/dev/null
-    fi
-    # Use venv (recreate if broken/incomplete)
-    local VENV_DIR="$INSTALL_DIR/venv"
-    if [ ! -x "$VENV_DIR/bin/pip" ]; then
-        [ -d "$VENV_DIR" ] && rm -rf "$VENV_DIR"
-        python3 -m venv "$VENV_DIR" || { log_error "Failed to create venv (is python3-venv installed?)"; return 1; }
-    fi
-    # Verify pip exists after venv creation
-    if [ ! -x "$VENV_DIR/bin/pip" ]; then
-        log_error "venv created but pip missing (install python${pyver}-venv)"
-        return 1
-    fi
-    "$VENV_DIR/bin/pip" install --quiet --upgrade pip 2>/dev/null || true
-    "$VENV_DIR/bin/pip" install --quiet scapy aioquic 2>/dev/null || { log_error "Failed to install Python packages"; return 1; }
     "$VENV_DIR/bin/python" -c "import scapy; import aioquic" 2>/dev/null || { log_error "Python deps verification failed"; return 1; }
     log_success "Python dependencies OK"
 }
 
-install_microsocks() {
-    log_info "Installing microsocks..."
-    [ -x "$INSTALL_DIR/bin/microsocks" ] && { log_success "microsocks already installed"; return 0; }
-    command -v gcc &>/dev/null || {
-        if command -v apt-get &>/dev/null; then apt-get install -y gcc make 2>/dev/null
-        elif command -v yum &>/dev/null; then yum install -y gcc make 2>/dev/null
-        elif command -v apk &>/dev/null; then apk add gcc make musl-dev 2>/dev/null
+_fetch_gfk_scripts() {
+    # Prints a folder with the verified scripts. An error page or a cut-off file must never replace a working script.
+    local _dir _f _src
+    _dir=$(mktemp -d) || { log_error "Failed to create temp folder" >&2; return 1; }
+    for _f in server/mainserver.py server/quic_server.py server/vio_server.py client/mainclient.py client/quic_client.py client/vio_client.py; do
+        _src="$_dir/${_f##*/}"
+        if ! curl -fsSL --max-time 60 --retry 3 "$GFK_RAW_URL/$_f" -o "$_src" || \
+           ! python3 -c 'import ast,sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$_src" 2>/dev/null || [ ! -s "$_src" ]; then
+            log_error "Failed to download ${_f##*/}" >&2
+            rm -rf "$_dir"
+            return 1
         fi
-    }
-    local tmp_dir; tmp_dir=$(mktemp -d)
-    curl -sL "https://github.com/${MICROSOCKS_REPO}/archive/refs/heads/master.tar.gz" -o "$tmp_dir/ms.tar.gz" || { rm -rf "$tmp_dir"; return 1; }
-    tar -xzf "$tmp_dir/ms.tar.gz" -C "$tmp_dir" 2>/dev/null || { rm -rf "$tmp_dir"; return 1; }
-    local src; src=$(find "$tmp_dir" -maxdepth 1 -type d -name "microsocks*" | head -1)
-    [ -z "$src" ] && { rm -rf "$tmp_dir"; return 1; }
-    make -C "$src" -j"$(nproc 2>/dev/null || echo 1)" 2>/dev/null || { rm -rf "$tmp_dir"; return 1; }
-    mkdir -p "$INSTALL_DIR/bin"
-    cp "$src/microsocks" "$INSTALL_DIR/bin/microsocks"
-    chmod 755 "$INSTALL_DIR/bin/microsocks"
-    rm -rf "$tmp_dir"
-    log_success "microsocks installed"
+    done
+    echo "$_dir"
 }
 
 download_gfk() {
     log_info "Downloading GFW-knocker scripts..."
-    mkdir -p "$GFK_DIR" || return 1
     # Note: parameters.py is generated by generate_gfk_config(), don't download it
-    local f
-    # Download server scripts from gfk/server/
-    for f in mainserver.py quic_server.py vio_server.py; do
-        curl -sL "$GFK_RAW_URL/server/$f" -o "$GFK_DIR/$f" || { log_error "Failed to download $f"; return 1; }
-    done
-    # Download client scripts from gfk/client/
-    for f in mainclient.py quic_client.py vio_client.py; do
-        curl -sL "$GFK_RAW_URL/client/$f" -o "$GFK_DIR/$f" || { log_error "Failed to download $f"; return 1; }
-    done
+    mkdir -p "$GFK_DIR" || { log_error "Failed to create $GFK_DIR"; return 1; }
+    local _dir
+    _dir=$(_fetch_gfk_scripts) || return 1
+    cp "$_dir"/*.py "$GFK_DIR/" || { rm -rf "$_dir"; return 1; }
+    rm -rf "$_dir"
     chmod 600 "$GFK_DIR"/*.py
-    # Patch mainserver.py to use venv python for subprocesses
-    [ -f "$GFK_DIR/mainserver.py" ] && sed -i "s|'python3'|'$INSTALL_DIR/venv/bin/python'|g" "$GFK_DIR/mainserver.py"
     log_success "GFW-knocker scripts downloaded"
 }
 
 generate_gfk_certs() {
-    [ -f "$GFK_DIR/cert.pem" ] && [ -f "$GFK_DIR/key.pem" ] && return 0
-    if ! command -v openssl &>/dev/null; then
-        log_info "Installing openssl..."
-        if command -v apt-get &>/dev/null; then apt-get install -y openssl 2>/dev/null
-        elif command -v dnf &>/dev/null; then dnf install -y openssl 2>/dev/null
-        elif command -v yum &>/dev/null; then yum install -y openssl 2>/dev/null
-        elif command -v apk &>/dev/null; then apk add openssl 2>/dev/null
-        elif command -v pacman &>/dev/null; then pacman -S --noconfirm openssl 2>/dev/null
-        fi
-        command -v openssl &>/dev/null || { log_error "Failed to install openssl"; return 1; }
-    fi
+    [ -s "$GFK_DIR/cert.pem" ] && [ -s "$GFK_DIR/key.pem" ] && return 0
+    command -v openssl &>/dev/null || _pkg_install openssl
+    command -v openssl &>/dev/null || { log_error "openssl is missing"; return 1; }
     log_info "Generating QUIC certificates..."
-    openssl req -x509 -newkey rsa:2048 -keyout "$GFK_DIR/key.pem" \
-        -out "$GFK_DIR/cert.pem" -days 3650 -nodes -subj "/CN=gfk" 2>/dev/null || return 1
-    chmod 600 "$GFK_DIR/key.pem" "$GFK_DIR/cert.pem"
+    if ! (umask 077; openssl req -x509 -newkey rsa:2048 -keyout "$GFK_DIR/key.pem" \
+        -out "$GFK_DIR/cert.pem" -days 3650 -nodes -subj "/CN=gfk" 2>/dev/null); then
+        log_error "Failed to create the QUIC certificates"
+        rm -f "$GFK_DIR/key.pem" "$GFK_DIR/cert.pem"
+        return 1
+    fi
     log_success "QUIC certificates generated"
 }
 
 generate_gfk_config() {
     log_info "Generating GFW-knocker config..."
-    local _tmp; _tmp=$(mktemp "$GFK_DIR/parameters.py.XXXXXXXX") || { log_error "Failed to create temp file"; return 1; }
-    local vio_tcp_server_port="${GFK_VIO_PORT:-45000}"
-    local vio_tcp_client_port="${GFK_VIO_CLIENT_PORT:-40000}"
-    local vio_udp_server_port="${GFK_VIO_UDP_SERVER:-35000}"
-    local vio_udp_client_port="${GFK_VIO_UDP_CLIENT:-30000}"
-    local quic_server_port="${GFK_QUIC_PORT:-25000}"
-    local quic_client_port="${GFK_QUIC_CLIENT_PORT:-20000}"
-    # Validate all ports are numeric
-    local _p; for _p in "$vio_tcp_server_port" "$vio_tcp_client_port" "$vio_udp_server_port" \
-              "$vio_udp_client_port" "$quic_server_port" "$quic_client_port"; do
-        [[ "$_p" =~ ^[0-9]+$ ]] || { log_error "Invalid port: $_p"; rm -f "$_tmp"; return 1; }
+    local tcp_mapping="${GFK_PORT_MAPPINGS:-14000:443}" _p pair
+    if ! _validate_ip "${GFK_SERVER_IP:-}"; then
+        log_error "GFK server IP is missing or invalid: ${GFK_SERVER_IP:-(empty)}"
+        return 1
+    fi
+    if ! _validate_mappings "$tcp_mapping"; then
+        log_error "Invalid port mappings: $tcp_mapping (example: 14000:443,15000:2096)"
+        return 1
+    fi
+    for _p in "${GFK_VIO_PORT:-45000}" "${GFK_VIO_CLIENT_PORT:-40000}" "${GFK_QUIC_PORT:-25000}" "${GFK_QUIC_CLIENT_PORT:-20000}"; do
+        _validate_port "$_p" || { log_error "Invalid port: $_p"; return 1; }
     done
+    # Python does not accept numbers with leading zeros
+    local mapping_str=""
+    for pair in ${tcp_mapping//,/ }; do
+        mapping_str="${mapping_str:+$mapping_str, }$((10#${pair%%:*})): $((10#${pair##*:}))"
+    done
+    # QUIC needs packets of at least 1200 bytes
+    local quic_mtu="${KCP_MTU:-1200}"
+    [[ "$quic_mtu" =~ ^[0-9]{1,5}$ ]] || quic_mtu=1200
+    [ "$quic_mtu" -lt 1200 ] && quic_mtu=1200
+    [ "$quic_mtu" -gt 1500 ] && quic_mtu=1500
     # Escape Python strings to prevent code injection
-    _esc_py() { local s="$1"; s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//\'/\\\'}"; printf '%s' "$s"; }
-    local safe_ip; safe_ip=$(_esc_py "${GFK_SERVER_IP:-}")
-    local safe_auth; safe_auth=$(_esc_py "${GFK_AUTH_CODE:-}")
-    local safe_dir; safe_dir=$(_esc_py "${GFK_DIR}")
-    # Validate and build port mapping
-    local tcp_mapping="${GFK_PORT_MAPPINGS:-14000:443}"
-    local mapping_str="{" first=true pair lport rport
-    for pair in $(echo "$tcp_mapping" | tr ',' ' '); do
-        lport=$(echo "$pair" | cut -d: -f1); rport=$(echo "$pair" | cut -d: -f2)
-        [[ "$lport" =~ ^[0-9]+$ ]] && [[ "$rport" =~ ^[0-9]+$ ]] || { log_error "Invalid mapping: $pair"; rm -f "$_tmp"; return 1; }
-        [ "$first" = true ] && { mapping_str="${mapping_str}${lport}: ${rport}"; first=false; } || mapping_str="${mapping_str}, ${lport}: ${rport}"
-    done
-    mapping_str="${mapping_str}}"
-    (umask 077; cat > "$_tmp" << PYEOF
-vps_ip = "${safe_ip}"
+    _esc_py() { local s="$1"; s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\n'/}"; printf '%s' "$s"; }
+
+    local _tmp
+    _tmp=$(mktemp "$GFK_DIR/parameters.py.XXXXXXXX") || { log_error "Failed to create temp file"; return 1; }
+    if ! cat > "$_tmp" << PYEOF
+vps_ip = "${GFK_SERVER_IP}"
 xray_server_ip_address = "127.0.0.1"
-tcp_port_mapping = ${mapping_str}
+tcp_port_mapping = {${mapping_str}}
 udp_port_mapping = {}
-vio_tcp_server_port = ${vio_tcp_server_port}
-vio_tcp_client_port = ${vio_tcp_client_port}
-vio_udp_server_port = ${vio_udp_server_port}
-vio_udp_client_port = ${vio_udp_client_port}
-quic_server_port = ${quic_server_port}
-quic_client_port = ${quic_client_port}
+vio_tcp_server_port = $((10#${GFK_VIO_PORT:-45000}))
+vio_tcp_client_port = $((10#${GFK_VIO_CLIENT_PORT:-40000}))
+vio_udp_server_port = 35000
+vio_udp_client_port = 30000
+quic_server_port = $((10#${GFK_QUIC_PORT:-25000}))
+quic_client_port = $((10#${GFK_QUIC_CLIENT_PORT:-20000}))
 quic_local_ip = "127.0.0.1"
 quic_idle_timeout = 86400
 udp_timeout = 300
-quic_mtu = ${KCP_MTU:-1350}
+quic_mtu = ${quic_mtu}
 quic_verify_cert = False
 quic_max_data = 1073741824
 quic_max_stream_data = 1073741824
-quic_auth_code = "${safe_auth}"
-quic_cert_filepath = ("${safe_dir}/cert.pem", "${safe_dir}/key.pem")
+quic_auth_code = "$(_esc_py "${GFK_AUTH_CODE:-}")"
+quic_cert_filepath = ("$(_esc_py "$GFK_DIR")/cert.pem", "$(_esc_py "$GFK_DIR")/key.pem")
 tcp_flags = "${GFK_TCP_FLAGS:-AP}"
 PYEOF
-    )
+    then
+        log_error "Failed to write the GFK config"
+        rm -f "$_tmp"
+        return 1
+    fi
+    chmod 600 "$_tmp"
     mv "$_tmp" "$GFK_DIR/parameters.py" || { rm -f "$_tmp"; return 1; }
-    chmod 600 "$GFK_DIR/parameters.py"
     log_success "GFW-knocker config saved"
 }
 
 create_gfk_client_wrapper() {
     local wrapper="$INSTALL_DIR/bin/gfk-client.sh"
     mkdir -p "$INSTALL_DIR/bin"
-    cat > "$wrapper" << 'WEOF'
+    cat > "$wrapper" << WEOF
 #!/bin/bash
-set -e
-GFK_DIR="REPLACE_GFK"
-INSTALL_DIR="REPLACE_INST"
-cd "$GFK_DIR"
-"$INSTALL_DIR/venv/bin/python" mainclient.py &
-PID1=$!
-trap "kill $PID1 2>/dev/null; wait" EXIT INT TERM
-wait
+cd "$GFK_DIR" || exit 1
+exec "$INSTALL_DIR/venv/bin/python" "$GFK_DIR/mainclient.py"
 WEOF
-    sed "s#REPLACE_GFK#${GFK_DIR}#g; s#REPLACE_INST#${INSTALL_DIR}#g" "$wrapper" > "$wrapper.sed" && mv "$wrapper.sed" "$wrapper"
     chmod 755 "$wrapper"
 }
 
@@ -3030,42 +904,24 @@ WEOF
 #═══════════════════════════════════════════════════════════════════════
 
 is_running() {
-    # Check which backends are installed
-    local paqet_installed=false gfk_installed=false
-    [ -f "$INSTALL_DIR/bin/paqet" ] && paqet_installed=true
-    if [ "$ROLE" = "server" ]; then
-        [ -d "$GFK_DIR" ] && [ -f "$GFK_DIR/quic_server.py" ] && gfk_installed=true
-    else
-        [ -d "$GFK_DIR" ] && [ -f "$GFK_DIR/quic_client.py" ] && gfk_installed=true
-    fi
-
     # If both backends installed, return true if EITHER is running
-    if [ "$paqet_installed" = true ] && [ "$gfk_installed" = true ]; then
-        is_paqet_running && return 0
-        is_gfk_running && return 0
-        return 1
+    if _both_installed; then
+        is_paqet_running || is_gfk_running
+        return
     fi
 
-    # Single backend mode - original logic
-    if command -v systemctl &>/dev/null && [ -d /run/systemd/system ]; then
+    # Single backend mode
+    if _use_systemd; then
         systemctl is-active paqctl.service &>/dev/null && return 0
     elif [ -f /run/paqctl.pid ]; then
-        local _pid
-        _pid=$(cat /run/paqctl.pid 2>/dev/null)
-        # Validate PID is numeric and process exists
-        [[ "$_pid" =~ ^[0-9]+$ ]] && kill -0 "$_pid" 2>/dev/null && return 0
+        _pid_is_ours "$(cat /run/paqctl.pid 2>/dev/null)" && return 0
     fi
-    # Also check for the process directly with more specific patterns
+    # Also check for the process directly
     if [ "$BACKEND" = "gfw-knocker" ]; then
-        # Use full path matching to avoid false positives
-        pgrep -f "${GFK_DIR}/mainserver.py" &>/dev/null && return 0
-        pgrep -f "${GFK_DIR}/mainclient.py" &>/dev/null && return 0
-        pgrep -f "${INSTALL_DIR}/bin/gfk-client.sh" &>/dev/null && return 0
+        is_gfk_running
     else
-        # Match specific config file path
-        pgrep -f "${INSTALL_DIR}/bin/paqet run -c ${INSTALL_DIR}/config.yaml" &>/dev/null && return 0
+        is_paqet_running
     fi
-    return 1
 }
 
 # Check if paqet backend specifically is running
@@ -3075,6 +931,11 @@ is_paqet_running() {
 }
 
 # Check if GFK backend specifically is running
+# A pid file can be stale, so make sure the process belongs to paqctl
+_pid_is_ours() {
+    [[ "$1" =~ ^[0-9]+$ ]] && { tr '\0' ' ' < "/proc/$1/cmdline"; } 2>/dev/null | grep -qF "$INSTALL_DIR/"
+}
+
 is_gfk_running() {
     if [ "$ROLE" = "server" ]; then
         pgrep -f "${GFK_DIR}/mainserver.py" &>/dev/null && return 0
@@ -3089,131 +950,123 @@ is_gfk_running() {
 # Paqet v1.1.0 Performance Tuning & Supercharging
 #═══════════════════════════════════════════════════════════════════════
 
+# Escape a value for use between double quotes in YAML
 _escape_yaml() {
     local s="$1"
-    if [[ "$s" =~ [:\#\[\]{}\"\'\|\>\<\&\*\!\%\@\`] ]] || [[ "$s" =~ ^[[:space:]] ]] || [[ "$s" =~ [[:space:]]$ ]]; then
-        s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; printf '"%s"' "$s"
-    else
-        printf '%s' "$s"
-    fi
+    s="${s//\\/\\\\}"; s="${s//\"/\\\"}"
+    printf '%s' "$s"
+}
+
+_apply_kcp_profile() {
+    KCP_NODELAY=0; KCP_INTERVAL=20; KCP_RESEND=2; KCP_NOCONGESTION=0
+    KCP_SNDWND=1024; KCP_RCVWND=1024; KCP_SOCKBUF=4194304; KCP_SMUXBUF=4194304
+    case "$1" in
+        highloss)  KCP_PROFILE="highloss"; KCP_CONN=4; _profile_mtu=1200 ;;
+        cdntunnel) KCP_PROFILE="cdntunnel"; KCP_CONN=8; _profile_mtu=1350
+                   KCP_SNDWND=2048; KCP_RCVWND=2048; KCP_SOCKBUF=8388608; KCP_SMUXBUF=8388608 ;;
+        gaming)    KCP_PROFILE="gaming"; KCP_CONN=2; _profile_mtu=1200
+                   KCP_SNDWND=512; KCP_RCVWND=512; KCP_NODELAY=1; KCP_INTERVAL=10; KCP_NOCONGESTION=1 ;;
+        *)         KCP_PROFILE="standard"; KCP_CONN=2; _profile_mtu=1200 ;;
+    esac
 }
 
 generate_paqet_yaml() {
     local target_file="$1"
-    local _y_iface _y_ip _y_mac _y_key _y_server _tcp_local_flags _tcp_remote_flags
-    _y_iface=$(_escape_yaml "${INTERFACE:-${IFACE:-eth0}}")
-    _y_ip=$(_escape_yaml "${LOCAL_IP:-}")
-    _y_mac=$(_escape_yaml "${GATEWAY_MAC:-${GW_MAC:-}}")
-    _y_key=$(_escape_yaml "${ENCRYPTION_KEY:-${KEY:-}}")
+    local _y_iface _y_ip _y_mac _y_key _y_server _tcp_local_flags _tcp_remote_flags _out
+    if [ -z "${LOCAL_IP:-}" ] || [ -z "${GATEWAY_MAC:-}" ] || [ -z "${ENCRYPTION_KEY:-}" ]; then
+        log_error "Missing network settings or key. Run: sudo paqctl config"
+        return 1
+    fi
+    if [ "$ROLE" != "server" ] && ! _validate_hostport "${REMOTE_SERVER:-}"; then
+        log_error "Server address must be IP:PORT (e.g. 1.2.3.4:8443)"
+        return 1
+    fi
+    _y_iface=$(_escape_yaml "${INTERFACE:-eth0}")
+    _y_ip=$(_escape_yaml "$LOCAL_IP")
+    _y_mac=$(_escape_yaml "$GATEWAY_MAC")
+    _y_key=$(_escape_yaml "$ENCRYPTION_KEY")
     _tcp_local_flags=$(echo "${PAQET_TCP_LOCAL_FLAG:-PA}" | sed 's/,/", "/g; s/.*/["&"]/')
     _tcp_remote_flags=$(echo "${PAQET_TCP_REMOTE_FLAG:-PA}" | sed 's/,/", "/g; s/.*/["&"]/')
 
-    local _conn="${KCP_CONN:-2}"
-    local _mtu="${KCP_MTU:-1350}"
-    local _sndwnd="${KCP_SNDWND:-1024}"
-    local _rcvwnd="${KCP_RCVWND:-1024}"
-    local _nodelay="${KCP_NODELAY:-0}"
-    local _interval="${KCP_INTERVAL:-20}"
-    local _resend="${KCP_RESEND:-2}"
-    local _nocongestion="${KCP_NOCONGESTION:-0}"
-    local _sockbuf="${KCP_SOCKBUF:-4194304}"
-    local _smuxbuf="${KCP_SMUXBUF:-4194304}"
+    # paqet only reads nodelay/interval/resend/nocongestion in "manual" mode; fast3 has the low-latency values
+    local _mode="fast"
+    [ "${KCP_NODELAY:-0}" = "1" ] && _mode="fast3"
 
+    local _role_section _bind_port _server_section=""
     if [ "$ROLE" = "server" ]; then
-        cat > "$target_file" << EOF
-role: "server"
-
-log:
-  level: "info"
-
-listen:
-  addr: ":${LISTEN_PORT:-8443}"
-
-network:
-  interface: "${_y_iface}"
-  ipv4:
-    addr: "${_y_ip}:${LISTEN_PORT:-8443}"
-    router_mac: "${_y_mac}"
-  tcp:
-    local_flag: ${_tcp_local_flags}
-    remote_flag: ${_tcp_remote_flags}
-
-transport:
-  protocol: "kcp"
-  kcp:
-    mode: "fast"
-    key: "${_y_key}"
-    conn: ${_conn}
-    mtu: ${_mtu}
-    sndwnd: ${_sndwnd}
-    rcvwnd: ${_rcvwnd}
-    nodelay: ${_nodelay}
-    interval: ${_interval}
-    resend: ${_resend}
-    nocongestion: ${_nocongestion}
-    sockbuf: ${_sockbuf}
-    smuxbuf: ${_smuxbuf}
-EOF
+        _bind_port="${LISTEN_PORT:-8443}"
+        _role_section="listen:
+  addr: \":${_bind_port}\""
     else
-        _y_server=$(_escape_yaml "${REMOTE_SERVER:-}")
-        local _routing_section=""
+        _bind_port=0
+        _y_server=$(_escape_yaml "$REMOTE_SERVER")
+        _server_section="
+server:
+  addr: \"${_y_server}\"
+"
         if [ "${ROUTING_MODE:-socks5}" = "forward" ]; then
-            _routing_section="forward:
+            _role_section="forward:
   - listen: \"0.0.0.0:${FORWARD_PORT:-14000}\"
-    target: \"${FORWARD_TARGET:-127.0.0.1:80}\""
+    target: \"${FORWARD_TARGET:-127.0.0.1:80}\"
+    protocol: \"tcp\"
+  - listen: \"0.0.0.0:${FORWARD_PORT:-14000}\"
+    target: \"${FORWARD_TARGET:-127.0.0.1:80}\"
+    protocol: \"udp\""
         else
-            _routing_section="socks5:
+            _role_section="socks5:
   - listen: \"127.0.0.1:${SOCKS_PORT:-1080}\""
         fi
+    fi
 
-        cat > "$target_file" << EOF
-role: "client"
+    _out=$(mktemp "${target_file}.XXXXXXXX") || { log_error "Failed to create temp file"; return 1; }
+    if ! cat > "$_out" << EOF
+role: "${ROLE}"
 
 log:
   level: "info"
 
-${_routing_section}
+${_role_section}
 
 network:
   interface: "${_y_iface}"
   ipv4:
-    addr: "${_y_ip}:0"
+    addr: "${_y_ip}:${_bind_port}"
     router_mac: "${_y_mac}"
   tcp:
     local_flag: ${_tcp_local_flags}
     remote_flag: ${_tcp_remote_flags}
-
-server:
-  addr: "${_y_server}"
-
+  pcap:
+    sockbuf: ${KCP_SOCKBUF:-4194304}
+${_server_section}
 transport:
   protocol: "kcp"
+  conn: ${KCP_CONN:-2}
   kcp:
-    mode: "fast"
+    mode: "${_mode}"
     key: "${_y_key}"
-    conn: ${_conn}
-    mtu: ${_mtu}
-    sndwnd: ${_sndwnd}
-    rcvwnd: ${_rcvwnd}
-    nodelay: ${_nodelay}
-    interval: ${_interval}
-    resend: ${_resend}
-    nocongestion: ${_nocongestion}
-    sockbuf: ${_sockbuf}
-    smuxbuf: ${_smuxbuf}
+    mtu: ${KCP_MTU:-1200}
+    sndwnd: ${KCP_SNDWND:-1024}
+    rcvwnd: ${KCP_RCVWND:-1024}
+    smuxbuf: ${KCP_SMUXBUF:-4194304}
 EOF
+    then
+        log_error "Failed to write $target_file"
+        rm -f "$_out"
+        return 1
     fi
+    chmod 600 "$_out" 2>/dev/null
+    mv "$_out" "$target_file" || { log_error "Failed to write $target_file"; rm -f "$_out"; return 1; }
 }
 
 apply_turbo_mode() {
     log_info "Applying OS Kernel Turbo Mode (BBR + 32MB Buffers)..."
     local sysctl_conf="/etc/sysctl.d/99-paqctl-turbo.conf"
-    if [ ! -f "$sysctl_conf" ] && [ -f "/etc/sysctl.conf" ]; then
-        sysctl_conf="/etc/sysctl.conf"
-    fi
-    cat > /tmp/99-paqctl-turbo.conf << 'EOF'
-# Paqctl v1.1.0 Turbo Mode - High Performance Network Stack
-net.core.default_qdisc = fq
+    mkdir -p /etc/sysctl.d 2>/dev/null || true
+    rm -f "$sysctl_conf" 2>/dev/null || true
+    if ! cat > "$sysctl_conf" << 'EOF'
+# Paqctl Turbo Mode - High Performance Network Stack
+# Not fq: it drops bursts of more than 100 packets per flow, and paqet closes the connection then
+net.core.default_qdisc = fq_codel
 net.ipv4.tcp_congestion_control = bbr
 net.core.rmem_max = 33554432
 net.core.wmem_max = 33554432
@@ -3230,13 +1083,14 @@ net.ipv4.tcp_fastopen = 3
 net.ipv4.tcp_mtu_probing = 1
 fs.file-max = 2097152
 EOF
-    if [ -d "/etc/sysctl.d" ]; then
-        mv /tmp/99-paqctl-turbo.conf /etc/sysctl.d/99-paqctl-turbo.conf 2>/dev/null || true
-    else
-        cat /tmp/99-paqctl-turbo.conf >> /etc/sysctl.conf 2>/dev/null || true
-        rm -f /tmp/99-paqctl-turbo.conf
+    then
+        log_error "Could not write $sysctl_conf"
+        return 1
     fi
-    sysctl --system &>/dev/null || sysctl -p &>/dev/null || true
+    chmod 644 "$sysctl_conf" 2>/dev/null || true
+    modprobe tcp_bbr 2>/dev/null || true
+    # -e skips keys that this kernel does not have (not supported by BusyBox)
+    sysctl -e -p "$sysctl_conf" &>/dev/null || sysctl -p "$sysctl_conf" &>/dev/null || true
 
     local max_nofile="1048576"
     if [ -f "/proc/sys/fs/nr_open" ]; then
@@ -3246,7 +1100,7 @@ EOF
         fi
     fi
 
-    if [ -f "/etc/systemd/system/paqctl.service" ] && command -v systemctl &>/dev/null && [ -d /run/systemd/system ]; then
+    if [ -f "/etc/systemd/system/paqctl.service" ] && _use_systemd; then
         mkdir -p /etc/systemd/system/paqctl.service.d 2>/dev/null || true
         cat > /etc/systemd/system/paqctl.service.d/limits.conf << EOF
 [Service]
@@ -3254,7 +1108,6 @@ LimitNOFILE=${max_nofile}
 LimitNPROC=51200
 EOF
         systemctl daemon-reload 2>/dev/null || true
-        systemctl restart paqctl.service 2>/dev/null || true
     else
         mkdir -p /etc/security/limits.d 2>/dev/null || true
         cat > /etc/security/limits.d/99-paqctl.conf << EOF
@@ -3264,89 +1117,44 @@ root soft nofile ${max_nofile}
 root hard nofile ${max_nofile}
 EOF
         ulimit -n "${max_nofile}" 2>/dev/null || true
-        restart_paqet 2>/dev/null || true
     fi
+    is_running && restart_paqet
 
     TURBO_ENABLED="true"
     save_settings 2>/dev/null || true
-    log_success "Kernel Turbo Mode enabled! BBR congestion control and 32MB buffers active."
+    if [ "$(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null)" = "bbr" ]; then
+        log_success "Kernel Turbo Mode enabled! BBR congestion control and 32MB buffers active."
+    else
+        log_warn "Turbo Mode saved, but this kernel did not accept BBR (common in containers and on old kernels)."
+    fi
 }
 
 remove_turbo_mode() {
     log_info "Removing OS Kernel Turbo Mode..."
     rm -f /etc/sysctl.d/99-paqctl-turbo.conf /etc/security/limits.d/99-paqctl.conf 2>/dev/null || true
-    rm -rf /etc/systemd/system/paqctl.service.d 2>/dev/null || true
-    if command -v systemctl &>/dev/null && [ -d /run/systemd/system ]; then
-        systemctl daemon-reload 2>/dev/null || true
-        systemctl restart paqctl.service 2>/dev/null || true
-    else
-        restart_paqet 2>/dev/null || true
-    fi
+    # Only our file, the user can have own overrides in this folder
+    rm -f /etc/systemd/system/paqctl.service.d/limits.conf
+    rmdir /etc/systemd/system/paqctl.service.d 2>/dev/null
+    _use_systemd && systemctl daemon-reload 2>/dev/null
+    is_running && restart_paqet
     TURBO_ENABLED="false"
     save_settings 2>/dev/null || true
-    log_success "Kernel Turbo Mode disabled."
+    log_success "Kernel Turbo Mode disabled. The default kernel values return at the next reboot."
 }
 
-manage_watchdog() {
-    local action="${1:-status}"
-    local timer_file="/etc/systemd/system/paqctl-watchdog.timer"
-    local service_file="/etc/systemd/system/paqctl-watchdog.service"
-    local cron_file="/etc/cron.d/paqctl-watchdog"
-
-    if ! command -v systemctl &>/dev/null || [ ! -d /run/systemd/system ]; then
-        case "$action" in
-            enable)
-                log_info "Enabling Self-Healing Watchdog via cron (non-systemd environment)..."
-                mkdir -p /etc/cron.d 2>/dev/null || true
-                echo "* * * * * root /usr/local/bin/paqctl watchdog check >/dev/null 2>&1" > "$cron_file"
-                chmod 644 "$cron_file" 2>/dev/null || true
-                WATCHDOG_ENABLED="true"
-                save_settings 2>/dev/null || true
-                log_success "Watchdog enabled via cron (* * * * *)! System will self-heal within 60s if service fails."
-                ;;
-            disable)
-                log_info "Disabling Self-Healing Watchdog..."
-                rm -f "$cron_file" 2>/dev/null || true
-                WATCHDOG_ENABLED="false"
-                save_settings 2>/dev/null || true
-                log_success "Watchdog disabled."
-                ;;
-            check)
-                if [ -f "$INSTALL_DIR/.stopped" ] || [ -f "/run/paqctl.stopped" ]; then
-                    return 0
-                fi
-                if ! is_running; then
-                    start_paqet &>/dev/null || true
-                    if [ "$TELEGRAM_ALERTS_ENABLED" = "true" ]; then
-                        send_telegram_alert "⚠️ *Paqctl Watchdog Alert*
-Service was down on \`${TELEGRAM_SERVER_LABEL:-$(hostname)}\`. Auto-recovery triggered!" &>/dev/null || true
-                    fi
-                fi
-                ;;
-            *)
-                if [ -f "$cron_file" ] || [ "${WATCHDOG_ENABLED}" = "true" ]; then
-                    echo -e "  Watchdog Status: ${GREEN}${BOLD}ACTIVE (Checking every 1m via cron)${NC}"
-                else
-                    echo -e "  Watchdog Status: ${RED}${BOLD}INACTIVE${NC}"
-                fi
-                ;;
-        esac
-        return 0
-    fi
-
-    case "$action" in
-        enable)
-            log_info "Enabling Self-Healing Watchdog (Auto-Recovery)..."
-            cat > "$service_file" << EOF
+_write_watchdog_units() {
+    # KillMode=process: a backend that the check restarts must survive the end of the check
+    cat > /etc/systemd/system/paqctl-watchdog.service << EOF
 [Unit]
 Description=Paqctl Watchdog Health Check
 After=network.target
 
 [Service]
 Type=oneshot
+KillMode=process
 ExecStart=/usr/local/bin/paqctl watchdog check
 EOF
-            cat > "$timer_file" << EOF
+    cat > /etc/systemd/system/paqctl-watchdog.timer << EOF
 [Unit]
 Description=Run Paqctl Watchdog every minute
 
@@ -3358,41 +1166,105 @@ Unit=paqctl-watchdog.service
 [Install]
 WantedBy=timers.target
 EOF
-            systemctl daemon-reload 2>/dev/null || true
-            systemctl enable paqctl-watchdog.timer &>/dev/null || true
-            systemctl start paqctl-watchdog.timer &>/dev/null || true
+    systemctl daemon-reload 2>/dev/null || true
+}
+
+_watchdog_check() {
+    # Stopped on purpose
+    if [ -f "$INSTALL_DIR/.stopped" ] || [ -f "/run/paqctl.stopped" ]; then
+        return 0
+    fi
+    # Auto-start is off and nobody has started it since boot
+    if [ ! -e /run/paqctl.started ] && _use_systemd && ! systemctl is-enabled paqctl.service &>/dev/null; then
+        return 0
+    fi
+    local _down=""
+    if _both_installed; then
+        [ -f "$INSTALL_DIR/.stopped-paqet" ] || is_paqet_running || _down="paqet"
+        [ -f "$INSTALL_DIR/.stopped-gfk" ] || is_gfk_running || _down="${_down:+$_down }gfk"
+    else
+        is_running || _down="$BACKEND"
+    fi
+    [ -z "$_down" ] && return 0
+
+    if _both_installed; then
+        [[ " $_down " == *" paqet "* ]] && start_paqet_backend &>/dev/null
+        [[ " $_down " == *" gfk "* ]] && start_gfk_backend &>/dev/null
+    else
+        start_paqet &>/dev/null
+    fi
+    if [ "$TELEGRAM_ENABLED" = "true" ] && [ "$TELEGRAM_ALERTS_ENABLED" = "true" ]; then
+        telegram_send_message "⚠️ *Paqctl Watchdog Alert*
+Service was down (${_down}). Auto-recovery triggered!" &>/dev/null || true
+    fi
+    return 0
+}
+
+manage_watchdog() {
+    local action="${1:-status}"
+    local timer_file="/etc/systemd/system/paqctl-watchdog.timer"
+    local service_file="/etc/systemd/system/paqctl-watchdog.service"
+    local cron_file="/etc/cron.d/paqctl-watchdog"
+    local cron_cmd="/usr/local/bin/paqctl watchdog check >/dev/null 2>&1"
+    local busybox_cron="/etc/crontabs/root"
+    local _no_cron=false
+
+    case "$action" in
+        enable)
+            log_info "Enabling Self-Healing Watchdog (Auto-Recovery)..."
+            if _use_systemd; then
+                _write_watchdog_units
+                systemctl enable paqctl-watchdog.timer &>/dev/null || true
+                systemctl restart paqctl-watchdog.timer &>/dev/null || true
+            elif [ -d /etc/crontabs ]; then
+                # Alpine: BusyBox crond does not read /etc/cron.d
+                grep -qsF "paqctl watchdog check" "$busybox_cron" || echo "* * * * * $cron_cmd" >> "$busybox_cron"
+                rc-update add crond default &>/dev/null || true
+                rc-service crond restart &>/dev/null || true
+            else
+                mkdir -p /etc/cron.d 2>/dev/null || true
+                echo "* * * * * root $cron_cmd" > "$cron_file"
+                chmod 644 "$cron_file" 2>/dev/null || true
+                if ! command -v cron &>/dev/null && ! command -v crond &>/dev/null; then
+                    _no_cron=true
+                fi
+            fi
             WATCHDOG_ENABLED="true"
             save_settings 2>/dev/null || true
-            log_success "Watchdog enabled! System will self-heal within 60s if service fails."
+            if [ "$_no_cron" = true ]; then
+                log_warn "The watchdog is set up, but it only runs after you install cron."
+            else
+                log_success "Watchdog enabled! A backend that stops is started again within 60s."
+            fi
             ;;
         disable)
             log_info "Disabling Self-Healing Watchdog..."
-            systemctl stop paqctl-watchdog.timer &>/dev/null || true
-            systemctl disable paqctl-watchdog.timer &>/dev/null || true
-            rm -f "$timer_file" "$service_file" 2>/dev/null || true
-            systemctl daemon-reload 2>/dev/null || true
+            if _use_systemd; then
+                systemctl disable --now paqctl-watchdog.timer &>/dev/null || true
+                rm -f "$timer_file" "$service_file" 2>/dev/null || true
+                systemctl daemon-reload 2>/dev/null || true
+            fi
+            rm -f "$cron_file" 2>/dev/null || true
+            [ -f "$busybox_cron" ] && sed -i '/paqctl watchdog check/d' "$busybox_cron"
             WATCHDOG_ENABLED="false"
             save_settings 2>/dev/null || true
             log_success "Watchdog disabled."
             ;;
         check)
-            if [ -f "$INSTALL_DIR/.stopped" ] || [ -f "/run/paqctl.stopped" ]; then
-                return 0
-            fi
-            if ! is_running; then
-                start_paqet &>/dev/null || true
-                if [ "$TELEGRAM_ALERTS_ENABLED" = "true" ]; then
-                    send_telegram_alert "⚠️ *Paqctl Watchdog Alert*
-Service was down on \`${TELEGRAM_SERVER_LABEL:-$(hostname)}\`. Auto-recovery triggered!" &>/dev/null || true
-                fi
-            fi
+            _watchdog_check
             ;;
-        *)
-            if [ -f "$timer_file" ] && systemctl is-active paqctl-watchdog.timer &>/dev/null; then
+        status)
+            if { _use_systemd && systemctl is-active paqctl-watchdog.timer &>/dev/null; } || \
+               { ! _use_systemd && { [ -f "$cron_file" ] || grep -qsF "paqctl watchdog check" "$busybox_cron"; }; }; then
                 echo -e "  Watchdog Status: ${GREEN}${BOLD}ACTIVE (Checking every 1m)${NC}"
             else
                 echo -e "  Watchdog Status: ${RED}${BOLD}INACTIVE${NC}"
             fi
+            echo -e "  ${DIM}Use: sudo paqctl watchdog enable | disable${NC}"
+            ;;
+        *)
+            log_error "Unknown watchdog action: $action (use enable, disable or status)"
+            return 1
             ;;
     esac
 }
@@ -3401,8 +1273,9 @@ detect_optimal_mtu() {
     echo ""
     log_info "Running Smart MTU Auto-Discovery..."
     local target="8.8.8.8"
-    if [ "$ROLE" = "client" ] && [ -n "$REMOTE_SERVER" ]; then
+    if [ "$ROLE" = "client" ]; then
         local _srv="${REMOTE_SERVER%:*}"
+        [ "$BACKEND" = "gfw-knocker" ] && _srv="$GFK_SERVER_IP"
         if [ -n "$_srv" ] && [ "$_srv" != "0.0.0.0" ] && [ "$_srv" != "127.0.0.1" ] && [ "$_srv" != "localhost" ]; then
             target="$_srv"
         fi
@@ -3418,7 +1291,8 @@ detect_optimal_mtu() {
 
     local mtu=1500
     local found=0
-    if ping -c 1 -W 1 -s 64 "$target" &>/dev/null || ping -c 1 -W 1 127.0.0.1 &>/dev/null; then
+    # Without a "do not fragment" flag every size passes, so the result would mean nothing
+    if [ -n "$ping_flag" ] && ping -c 1 -W 1 -s 64 "$target" &>/dev/null; then
         while [ $mtu -ge 1200 ]; do
             if ping -c 1 -W 1 ${ping_flag} -s $((mtu - 28)) "$target" &>/dev/null; then
                 found=$mtu
@@ -3430,20 +1304,18 @@ detect_optimal_mtu() {
 
     echo ""
     if [ "$found" -eq 0 ]; then
-        log_warn "ICMP ping probes restricted or blocked by network/container firewall. Defaulting to safe MTU: 1350"
-        found=1350
+        log_warn "ICMP ping probes are blocked on this path. Using the safe MTU: 1200"
+        found=1200
     else
         log_success "Physical path MTU detected: ${found}"
-        if [ "$found" -gt 150 ]; then
-            found=$((found - 150))
-        else
-            found=1350
-        fi
+        found=$((found - 150))
         log_info "Applying Safe KCP/Tunnel MTU: ${found} (reserved 150 bytes for KCP header & AEAD crypto overhead)"
     fi
-    echo -e "  ${DIM}(Prevents 'Message too large' / EMSGSIZE socket errors under high throughput)${NC}"
     KCP_MTU="$found"
     save_settings 2>/dev/null || true
+    if [ "$ROLE" = "client" ]; then
+        log_warn "The MTU only limits what THIS side sends. Set ${found} or lower on the server too, or downloads can still fail."
+    fi
     return 0
 }
 
@@ -3454,57 +1326,62 @@ select_performance_profile() {
     echo "===================================================================="
     echo "  Note: Select a profile that matches your network link quality."
     echo ""
-    echo "  1) Standard / Balanced [DEFAULT - conn: 2, mtu: 1350]"
+    echo "  1) Standard / Balanced [DEFAULT - conn: 2, mtu: 1200]"
     echo "     • Smart default for general internet uplinks and everyday usage."
     echo ""
-    echo "  2) High-Loss / Restricted Uplink [conn: 4, wnd: 1024, mtu: 1300]"
+    echo "  2) High-Loss / Restricted Uplink [conn: 4, wnd: 1024, mtu: 1200]"
     echo "     • Optimized for restricted networks, severe packet loss, or heavy DPI."
     echo ""
-    echo "  3) High-Throughput / CDN Tunnel [conn: 8, wnd: 2048, sockbuf: 8MB]"
-    echo "     • Maximized concurrency for multi-layer CDN routing or Gigabit fiber."
+    echo "  3) High-Throughput / CDN Tunnel [conn: 8, wnd: 2048, mtu: 1350]"
+    echo "     • For fast links. Needs a path MTU of 1420 or more."
     echo ""
-    echo "  4) Low-Latency / Gaming & VOIP [conn: 2, mtu: 1200, nodelay: 1]"
-    echo "     • Ultra-fast response times for real-time applications."
+    echo "  4) Low-Latency / Gaming & VOIP [conn: 2, mtu: 1200, fast3 mode]"
+    echo "     • Faster response times for real-time applications."
     echo "===================================================================="
     echo ""
+    local p_choice="" _profile_mtu=1200
     read -p "  Select Profile [1-4, default: 1]: " p_choice < /dev/tty || true
-    p_choice="${p_choice:-1}"
-    local _profile_mtu=1350
     case "$p_choice" in
-        2)
-            KCP_PROFILE="highloss"; KCP_CONN=4; _profile_mtu=1300; KCP_SNDWND=1024; KCP_RCVWND=1024
-            KCP_NODELAY=0; KCP_INTERVAL=20; KCP_RESEND=2; KCP_NOCONGESTION=0; KCP_SOCKBUF=4194304; KCP_SMUXBUF=4194304 ;;
-        3)
-            KCP_PROFILE="cdntunnel"; KCP_CONN=8; _profile_mtu=1400; KCP_SNDWND=2048; KCP_RCVWND=2048
-            KCP_NODELAY=0; KCP_INTERVAL=20; KCP_RESEND=2; KCP_NOCONGESTION=0; KCP_SOCKBUF=8388608; KCP_SMUXBUF=8388608 ;;
-        4)
-            KCP_PROFILE="gaming"; KCP_CONN=2; _profile_mtu=1200; KCP_SNDWND=512; KCP_RCVWND=512
-            KCP_NODELAY=1; KCP_INTERVAL=10; KCP_RESEND=2; KCP_NOCONGESTION=1; KCP_SOCKBUF=4194304; KCP_SMUXBUF=4194304 ;;
-        *)
-            KCP_PROFILE="standard"; KCP_CONN=2; _profile_mtu=1350; KCP_SNDWND=1024; KCP_RCVWND=1024
-            KCP_NODELAY=0; KCP_INTERVAL=20; KCP_RESEND=2; KCP_NOCONGESTION=0; KCP_SOCKBUF=4194304; KCP_SMUXBUF=4194304 ;;
+        2) _apply_kcp_profile highloss ;;
+        3) _apply_kcp_profile cdntunnel ;;
+        4) _apply_kcp_profile gaming ;;
+        *) _apply_kcp_profile standard ;;
     esac
-    local _curr_mtu=$(grep -E "^KCP_MTU=" "$INSTALL_DIR/settings.conf" 2>/dev/null | cut -d'=' -f2 | tr -d '"' || echo "")
-    if [ -n "$_curr_mtu" ] && [ "$_curr_mtu" -gt 0 ] 2>/dev/null; then
-        if [ "$_profile_mtu" -lt "$_curr_mtu" ] 2>/dev/null; then
-            KCP_MTU="$_profile_mtu"
-        else
-            KCP_MTU="$_curr_mtu"
-        fi
+    # Keep a lower MTU that was measured or imported for this path
+    if [[ "${KCP_MTU:-}" =~ ^[0-9]+$ ]] && [ "$KCP_MTU" -gt 0 ] && [ "$KCP_MTU" -lt "$_profile_mtu" ]; then
+        log_info "Keeping the current lower MTU (${KCP_MTU}). Use MTU Auto-Discovery to change it."
     else
         KCP_MTU="$_profile_mtu"
     fi
-    save_settings 2>/dev/null || true
+    # The installer saves everything at the end
+    [ -n "${_WIZARD:-}" ] || save_settings 2>/dev/null || true
+}
+
+# Write the tuning values to every installed backend and restart what is running
+_apply_tuning() {
+    if _paqet_installed && [ -f "$INSTALL_DIR/config.yaml" ]; then
+        generate_paqet_yaml "$INSTALL_DIR/config.yaml" || return 1
+    fi
+    if _gfk_installed; then
+        generate_gfk_config || return 1
+    fi
+    if is_running; then
+        restart_paqet || return 1
+        log_success "$1 and service restarted!"
+    else
+        log_success "$1. The service is stopped; start it with: sudo paqctl start"
+    fi
 }
 
 tune_menu() {
+    local t_choice
     while true; do
         echo ""
         echo -e "${CYAN}═══════════════════════════════════════════════════════════════${NC}"
-        echo -e "${BOLD}  PERFORMANCE & SUPERCHARGING MENU (v1.1.0)${NC}"
+        echo -e "${BOLD}  PERFORMANCE & SUPERCHARGING MENU (v${VERSION})${NC}"
         echo -e "${CYAN}═══════════════════════════════════════════════════════════════${NC}"
         echo ""
-        echo -e "  Current Profile : ${GREEN}${BOLD}${KCP_PROFILE:-standard}${NC} (conn: ${KCP_CONN:-2}, mtu: ${KCP_MTU:-1350})"
+        echo -e "  Current Profile : ${GREEN}${BOLD}${KCP_PROFILE:-standard}${NC} (conn: ${KCP_CONN:-2}, mtu: ${KCP_MTU:-1200})"
         echo -e "  Kernel Turbo Mode: $( [ "${TURBO_ENABLED}" = "true" ] && echo -e "${GREEN}${BOLD}ENABLED (BBR + 32MB)${NC}" || echo -e "${RED}DISABLED${NC}" )"
         echo -e "  Watchdog Service : $( [ "${WATCHDOG_ENABLED}" = "true" ] && echo -e "${GREEN}${BOLD}ENABLED (1m Auto-Heal)${NC}" || echo -e "${RED}DISABLED${NC}" )"
         echo ""
@@ -3515,23 +1392,15 @@ tune_menu() {
         echo "  5. Apply & Restart Service with Current Tuning"
         echo "  b. Back to Main Menu"
         echo ""
-        read -p "  Choice [1-5/b]: " t_choice < /dev/tty || true
+        read -p "  Choice [1-5/b]: " t_choice < /dev/tty || break
         case "$t_choice" in
             1)
                 select_performance_profile
-                if [ -d "$INSTALL_DIR" ]; then generate_paqet_yaml "$INSTALL_DIR/config.yaml" 2>/dev/null || true; fi
-                if [ -d "$GFK_DIR" ] && [ "$BACKEND" = "gfw-knocker" ]; then generate_gfk_config 2>/dev/null || true; fi
-                if systemctl is-active --quiet paqet 2>/dev/null; then systemctl restart paqet 2>/dev/null || true; fi
-                if systemctl is-active --quiet paqet-gfk 2>/dev/null; then systemctl restart paqet-gfk 2>/dev/null || true; fi
-                log_success "Profile & MTU applied and service restarted!"
+                _apply_tuning "Profile & MTU applied"
                 ;;
             2)
                 detect_optimal_mtu
-                if [ -d "$INSTALL_DIR" ]; then generate_paqet_yaml "$INSTALL_DIR/config.yaml" 2>/dev/null || true; fi
-                if [ -d "$GFK_DIR" ] && [ "$BACKEND" = "gfw-knocker" ]; then generate_gfk_config 2>/dev/null || true; fi
-                if systemctl is-active --quiet paqet 2>/dev/null; then systemctl restart paqet 2>/dev/null || true; fi
-                if systemctl is-active --quiet paqet-gfk 2>/dev/null; then systemctl restart paqet-gfk 2>/dev/null || true; fi
-                log_success "Optimal MTU applied and service restarted!"
+                _apply_tuning "Optimal MTU applied"
                 ;;
             3)
                 if [ "${TURBO_ENABLED}" = "true" ]; then
@@ -3547,161 +1416,178 @@ tune_menu() {
                     manage_watchdog enable
                 fi
                 ;;
-            5)
-                generate_paqet_yaml "$INSTALL_DIR/config.yaml"
-                restart_paqet
-                log_success "Service restarted with updated tuning!"
-                ;;
+            5) _apply_tuning "Tuning applied" ;;
             b|B) break ;;
+            "") ;;
             *) echo -e "  ${RED}Invalid choice${NC}" ;;
         esac
     done
 }
 
 # Start paqet backend only
+# Ask for a key until it is valid. Empty input keeps the value in $2.
+_ask_secret() {
+    local _var="$1" _value="$2" _in
+    while true; do
+        read -p "  $3: " _in < /dev/tty || _in=""
+        [ -z "$_in" ] && _in="$_value"
+        if [ -z "$_in" ]; then
+            log_error "A value is required."
+            return 1
+        fi
+        if _validate_secret "$_in"; then
+            printf -v "$_var" '%s' "$_in"
+            return 0
+        fi
+        [ "$_in" = "$_value" ] && return 1
+        log_error "Only letters, digits and . _ ~ + / = @ : , # % ^ * - are allowed (no spaces or quotes)."
+    done
+}
+
+_ask_routing_mode() {
+    local r_choice input
+    echo ""
+    echo "===================================================================="
+    echo "  ROUTING MODE SELECTION"
+    echo "===================================================================="
+    echo "  Note: Choose how traffic is handled across your proxy tunnel."
+    echo ""
+    echo "  1) SOCKS5 Proxy Mode [Recommended for most users]"
+    echo "     • Creates a standard all-in-one SOCKS5 proxy on port 1080."
+    echo "     • Best for direct browser browsing, Telegram, and general apps."
+    echo ""
+    echo "  2) Direct Port Forwarding Mode [For advanced server-to-server setups]"
+    echo "     • Forwards raw TCP/UDP traffic directly without SOCKS5 overhead."
+    echo "     • Best for connecting backend Xray/sing-box panels or CDN tunnels."
+    echo "===================================================================="
+    echo ""
+    echo -e "  Current: ${BOLD}${ROUTING_MODE:-socks5}${NC}"
+    read -p "  Select Routing Mode [1-2, Enter keeps current]: " r_choice < /dev/tty || true
+    case "$r_choice" in
+        1) ROUTING_MODE="socks5" ;;
+        2) ROUTING_MODE="forward" ;;
+        *) ROUTING_MODE="${ROUTING_MODE:-socks5}" ;;
+    esac
+    if [ "$ROUTING_MODE" = "forward" ]; then
+        echo -e "${BOLD}Local Forward Listen Port${NC} [${FORWARD_PORT:-14000}]:"
+        read -p "  Port: " input < /dev/tty || true
+        FORWARD_PORT="${input:-${FORWARD_PORT:-14000}}"
+        _validate_port "$FORWARD_PORT" || { log_warn "Invalid port. Using default 14000."; FORWARD_PORT=14000; }
+        echo -e "${BOLD}Target Address as seen from the server (IP:PORT)${NC} [${FORWARD_TARGET:-127.0.0.1:80}]:"
+        read -p "  Target: " input < /dev/tty || true
+        FORWARD_TARGET="${input:-${FORWARD_TARGET:-127.0.0.1:80}}"
+        _validate_hostport "$FORWARD_TARGET" || { log_error "Target must be IP:PORT"; return 1; }
+        SOCKS_PORT="${SOCKS_PORT:-1080}"
+    else
+        echo -e "${BOLD}SOCKS5 Port${NC} [${SOCKS_PORT:-1080}]:"
+        read -p "  Port: " input < /dev/tty || true
+        SOCKS_PORT="${input:-${SOCKS_PORT:-1080}}"
+        _validate_port "$SOCKS_PORT" || { log_warn "Invalid port. Using default 1080."; SOCKS_PORT=1080; }
+    fi
+}
+
+# Ask for all paqet settings, with the current or detected values as defaults
+_ask_paqet_config() {
+    local input
+    detect_network
+    echo ""
+    local _iface="${DETECTED_IFACE:-${INTERFACE:-eth0}}" _ip="${DETECTED_IP:-$LOCAL_IP}" _mac="${DETECTED_GW_MAC:-$GATEWAY_MAC}"
+
+    echo -e "${BOLD}Network Interface${NC} [${_iface}]:"
+    read -p "  Interface: " input < /dev/tty || true
+    INTERFACE="${input:-$_iface}"
+    _validate_iface "$INTERFACE" || { log_error "Invalid interface name"; return 1; }
+    [ -e "/sys/class/net/$INTERFACE" ] || { log_error "This machine has no interface '${INTERFACE}'. It has: $(ls /sys/class/net 2>/dev/null | tr '\n' ' ')"; return 1; }
+
+    echo -e "${BOLD}Local IP${NC} [${_ip}]:"
+    read -p "  IP: " input < /dev/tty || true
+    LOCAL_IP="${input:-$_ip}"
+    _validate_ip "$LOCAL_IP" || { log_error "Invalid IP address"; return 1; }
+
+    echo -e "${BOLD}Gateway MAC${NC} [${_mac}]:"
+    read -p "  MAC: " input < /dev/tty || true
+    GATEWAY_MAC="${input:-$_mac}"
+    _validate_mac "$GATEWAY_MAC" || { log_error "Invalid MAC address (expected: aa:bb:cc:dd:ee:ff)"; return 1; }
+
+    if [ "$ROLE" = "server" ]; then
+        echo -e "${BOLD}Listen Port${NC} [${LISTEN_PORT:-8443}]:"
+        read -p "  Port: " input < /dev/tty || true
+        LISTEN_PORT="${input:-${LISTEN_PORT:-8443}}"
+        _validate_port "$LISTEN_PORT" || { log_warn "Invalid port. Using default 8443."; LISTEN_PORT=8443; }
+
+        local _key="$ENCRYPTION_KEY"
+        if [ -z "$_key" ]; then
+            _key=$(_new_paqet_key)
+            echo ""
+            echo -e "${GREEN}${BOLD}  Generated Encryption Key: ${_key}${NC}"
+            echo -e "${YELLOW}  IMPORTANT: Save this key! Clients need it to connect.${NC}"
+        fi
+        echo -e "${BOLD}Encryption Key${NC} [Enter to keep]:"
+        _ask_secret ENCRYPTION_KEY "$_key" "Key" || return 1
+        REMOTE_SERVER=""
+    else
+        echo -e "${BOLD}Remote Server${NC} (IP:PORT) [${REMOTE_SERVER:-}]:"
+        read -p "  Server: " input < /dev/tty || true
+        REMOTE_SERVER="${input:-$REMOTE_SERVER}"
+        _validate_hostport "$REMOTE_SERVER" || { log_error "Server address must be IP:PORT (e.g. 1.2.3.4:8443)"; REMOTE_SERVER=""; return 1; }
+
+        echo -e "${BOLD}Encryption Key${NC} (from server)${ENCRYPTION_KEY:+ [Enter to keep]}:"
+        _ask_secret ENCRYPTION_KEY "$ENCRYPTION_KEY" "Key" || return 1
+        _ask_routing_mode || return 1
+    fi
+}
+
+_new_paqet_key() {
+    local _key
+    _key=$("$INSTALL_DIR/bin/paqet" secret 2>/dev/null || true)
+    if ! _validate_secret "$_key"; then
+        _key=$(openssl rand -base64 48 2>/dev/null | tr -d '=+/\n' | head -c 32)
+    fi
+    printf '%s' "$_key"
+}
+
 start_paqet_backend() {
-    rm -f "$INSTALL_DIR/.stopped" /run/paqctl.stopped 2>/dev/null || true
+    if ! _paqet_installed; then
+        log_error "paqet binary not installed. Use 'Install additional backend' first."
+        return 1
+    fi
+
+    # Restore a missing config.yaml from the saved settings, or ask for the values
+    if [ ! -f "$INSTALL_DIR/config.yaml" ]; then
+        if [ -z "$ENCRYPTION_KEY" ] || [ -z "$LOCAL_IP" ] || [ -z "$GATEWAY_MAC" ] || \
+           { [ "$ROLE" != "server" ] && ! _validate_hostport "$REMOTE_SERVER"; }; then
+            if ! _has_tty; then
+                log_error "config.yaml not found. Run: sudo paqctl config"
+                return 1
+            fi
+            echo ""
+            echo -e "${YELLOW}config.yaml not found. Let's configure paqet:${NC}"
+            echo ""
+            _ask_paqet_config || { _load_settings; return 1; }
+            select_performance_profile
+        fi
+        generate_paqet_yaml "$INSTALL_DIR/config.yaml" || return 1
+        save_settings 2>/dev/null || true
+        log_success "Configuration saved"
+    fi
+
+    # With one backend the service manager runs it
+    if ! _both_installed && ! _in_service; then
+        start_paqet
+        return
+    fi
+
+    rm -f "$INSTALL_DIR/.stopped" /run/paqctl.stopped "$INSTALL_DIR/.stopped-paqet" 2>/dev/null || true
     if is_paqet_running; then
         log_warn "paqet is already running"
         return 0
     fi
 
-    if [ ! -f "$INSTALL_DIR/bin/paqet" ]; then
-        log_error "paqet binary not installed. Use 'Install additional backend' first."
-        return 1
-    fi
-
-    # Generate config.yaml if missing - prompt for values
-    if [ ! -f "$INSTALL_DIR/config.yaml" ]; then
-        echo ""
-        echo -e "${YELLOW}config.yaml not found. Let's configure paqet:${NC}"
-        echo ""
-
-        detect_network
-        local _det_iface="$DETECTED_IFACE"
-        local _det_ip="$DETECTED_IP"
-        local _det_mac="$DETECTED_GW_MAC"
-
-        echo -e "${BOLD}Network Interface${NC} [${_det_iface:-eth0}]:"
-        read -p "  Interface: " input < /dev/tty || true
-        local _iface="${input:-${_det_iface:-eth0}}"
-
-        echo -e "${BOLD}Local IP${NC} [${_det_ip:-}]:"
-        read -p "  IP: " input < /dev/tty || true
-        local _local_ip="${input:-$_det_ip}"
-
-        echo -e "${BOLD}Gateway MAC${NC} [${_det_mac:-}]:"
-        read -p "  MAC: " input < /dev/tty || true
-        local _gw_mac="${input:-$_det_mac}"
-
-        local _key
-        _key=$("$INSTALL_DIR/bin/paqet" secret 2>/dev/null || true)
-        if [ -z "$_key" ]; then
-            _key=$(openssl rand -base64 32 2>/dev/null | tr -d '=+/' | head -c 32 || true)
-        fi
-
-        if [ "$ROLE" = "server" ]; then
-            echo -e "${BOLD}Listen Port${NC} [8443]:"
-            read -p "  Port: " input < /dev/tty || true
-            local _port="${input:-8443}"
-
-            echo ""
-            echo -e "${GREEN}${BOLD}  Generated Key: ${_key}${NC}"
-            echo -e "${BOLD}Encryption Key${NC} (Enter to use generated):"
-            read -p "  Key: " input < /dev/tty || true
-            [ -n "$input" ] && _key="$input"
-
-            LISTEN_PORT="$_port"
-            ENCRYPTION_KEY="$_key"
-
-            cat > "$INSTALL_DIR/config.yaml" << EOFCFG
-role: "server"
-log:
-  level: "info"
-listen:
-  addr: ":${_port}"
-network:
-  interface: "${_iface}"
-  ipv4:
-    addr: "${_local_ip}:${_port}"
-    router_mac: "${_gw_mac}"
-transport:
-  protocol: "kcp"
-  kcp:
-    mode: "fast"
-    key: "${_key}"
-EOFCFG
-        else
-            echo -e "${BOLD}Remote Server${NC} (IP:PORT):"
-            read -p "  Server: " input < /dev/tty || true
-            local _server="${input:-${REMOTE_SERVER:-}}"
-
-            echo -e "${BOLD}Encryption Key${NC} (from server):"
-            read -p "  Key: " input < /dev/tty || true
-            [ -n "$input" ] && _key="$input"
-
-            echo ""
-            echo "===================================================================="
-            echo "  ROUTING MODE SELECTION"
-            echo "===================================================================="
-            echo "  Note: Choose how traffic is handled across your proxy tunnel."
-            echo ""
-            echo "  1) SOCKS5 Proxy Mode [DEFAULT - Recommended for most users]"
-            echo "     • Creates a standard all-in-one SOCKS5 proxy on port 1080."
-            echo "     • Best for direct browser browsing, Telegram, and general apps."
-            echo ""
-            echo "  2) Direct Port Forwarding Mode [For advanced server-to-server setups]"
-            echo "     • Forwards raw TCP/UDP traffic directly without SOCKS5 overhead."
-            echo "     • Best for connecting backend Xray/sing-box panels or CDN tunnels."
-            echo "===================================================================="
-            echo ""
-            read -p "  Select Routing Mode [1-2, default: 1]: " r_choice < /dev/tty || true
-            r_choice="${r_choice:-1}"
-            if [ "$r_choice" = "2" ]; then
-                ROUTING_MODE="forward"
-                echo -e "${BOLD}Local Forward Listen Port${NC} [14000]:"
-                read -p "  Port: " input < /dev/tty || true; FORWARD_PORT="${input:-14000}"
-                echo -e "${BOLD}Target Address (IP:PORT)${NC} [127.0.0.1:80]:"
-                read -p "  Target: " input < /dev/tty || true; FORWARD_TARGET="${input:-127.0.0.1:80}"
-                SOCKS_PORT=1080
-            else
-                ROUTING_MODE="socks5"
-                echo -e "${BOLD}SOCKS5 Port${NC} [1080]:"
-                read -p "  Port: " input < /dev/tty || true
-                SOCKS_PORT="${input:-1080}"
-            fi
-
-            REMOTE_SERVER="$_server"
-            ENCRYPTION_KEY="$_key"
-        fi
-
-        select_performance_profile
-
-        INTERFACE="$_iface" LOCAL_IP="$_local_ip" GATEWAY_MAC="$_gw_mac" generate_paqet_yaml "$INSTALL_DIR/config.yaml"
-
-        if [ ! -f "$INSTALL_DIR/config.yaml" ]; then
-            log_error "Failed to write config.yaml"
-            return 1
-        fi
-        chmod 600 "$INSTALL_DIR/config.yaml" 2>/dev/null
-        INTERFACE="$_iface"
-        LOCAL_IP="$_local_ip"
-        GATEWAY_MAC="$_gw_mac"
-        save_settings 2>/dev/null || true
-        log_success "Configuration saved"
-        echo ""
-    fi
-
     log_info "Starting paqet backend..."
+    BACKEND="paqet" _apply_firewall
 
-    # Apply paqet firewall rules
-    local _saved_backend="$BACKEND"
-    BACKEND="paqet"
-    _apply_firewall
-    BACKEND="$_saved_backend"
-
-    (umask 077; touch /var/log/paqet-backend.log)
-    nohup "$INSTALL_DIR/bin/paqet" run -c "$INSTALL_DIR/config.yaml" > /var/log/paqet-backend.log 2>&1 &
+    (umask 077; : > /var/log/paqet-backend.log)
+    nohup "$INSTALL_DIR/bin/paqet" run -c "$INSTALL_DIR/config.yaml" >> /var/log/paqet-backend.log 2>&1 < /dev/null &
     echo $! > /run/paqet-backend.pid
 
     sleep 2
@@ -3709,96 +1595,97 @@ EOFCFG
         log_success "paqet backend started"
     else
         log_error "paqet failed to start. Check: tail /var/log/paqet-backend.log"
+        BACKEND="paqet" _remove_firewall
         return 1
     fi
 }
 
 # Stop paqet backend only
-stop_paqet_backend() {
-    touch "$INSTALL_DIR/.stopped" /run/paqctl.stopped 2>/dev/null || true
-    if ! is_paqet_running; then
-        log_warn "paqet is not running"
-        return 0
-    fi
-
-    log_info "Stopping paqet backend..."
-
-    if [ -f /run/paqet-backend.pid ]; then
-        local _pid
-        _pid=$(cat /run/paqet-backend.pid 2>/dev/null)
-        if [ -n "$_pid" ] && [[ "$_pid" =~ ^[0-9]+$ ]]; then
-            kill "$_pid" 2>/dev/null
-            sleep 1
-            kill -0 "$_pid" 2>/dev/null && kill -9 "$_pid" 2>/dev/null
-        fi
-        rm -f /run/paqet-backend.pid
-    fi
-
-    pkill -f "${INSTALL_DIR}/bin/paqet run -c" 2>/dev/null || true
-
-    # Remove paqet firewall rules
-    local _saved_backend="$BACKEND"
-    BACKEND="paqet"
-    _remove_firewall
-    BACKEND="$_saved_backend"
-
+# Stop a process by pid file, then everything that matches the patterns
+_stop_processes() {
+    local _pidfile="$1" _pid _pat _n=0
+    shift
+    _pid=$(cat "$_pidfile" 2>/dev/null)
+    rm -f "$_pidfile"
+    _pid_is_ours "$_pid" && kill "$_pid" 2>/dev/null
+    for _pat in "$@"; do pkill -f "$_pat" 2>/dev/null; done
+    # The GFK main script needs a few seconds to stop its child processes
+    while [ $_n -lt 8 ]; do
+        local _alive=false
+        for _pat in "$@"; do pgrep -f "$_pat" &>/dev/null && _alive=true; done
+        [ "$_alive" = false ] && return 0
+        sleep 1
+        _n=$((_n + 1))
+    done
+    for _pat in "$@"; do pkill -9 -f "$_pat" 2>/dev/null; done
     sleep 1
-    if ! is_paqet_running; then
+}
+
+_stop_paqet_processes() {
+    _stop_processes "${1:-/run/paqet-backend.pid}" "${INSTALL_DIR}/bin/paqet run -c"
+}
+
+_stop_gfk_processes() {
+    _stop_processes "${1:-/run/gfk-backend.pid}" "${GFK_DIR}/mainserver.py" "${GFK_DIR}/mainclient.py" \
+        "${INSTALL_DIR}/bin/gfk-client.sh" "${INSTALL_DIR}/bin/microsocks" \
+        "${INSTALL_DIR}/venv/bin/python (mainclient|quic_server|vio_server|quic_client|vio_client)\.py"
+}
+
+stop_paqet_backend() {
+    _paqet_installed || { log_warn "paqet is not installed"; return 0; }
+    if ! _both_installed && ! _in_service; then
+        stop_paqet
+        return
+    fi
+    # Remember that the user stopped this one, so the watchdog and the next start leave it alone
+    [ -z "${_STOPPING_ALL:-}" ] && touch "$INSTALL_DIR/.stopped-paqet" 2>/dev/null
+    if is_paqet_running; then
+        log_info "Stopping paqet backend..."
+        _stop_paqet_processes
         log_success "paqet backend stopped"
     else
-        pkill -9 -f "${INSTALL_DIR}/bin/paqet run -c" 2>/dev/null || true
-        log_success "paqet backend stopped (forced)"
+        log_warn "paqet is not running"
     fi
+    BACKEND="paqet" _remove_firewall
+    return 0
 }
 
 # Start GFK backend only
 start_gfk_backend() {
-    rm -f "$INSTALL_DIR/.stopped" /run/paqctl.stopped 2>/dev/null || true
+    if ! _gfk_installed; then
+        log_error "gfw-knocker not installed. Use 'Install additional backend' first."
+        return 1
+    fi
+    if [ ! -f "$GFK_DIR/parameters.py" ]; then
+        generate_gfk_config || return 1
+    fi
+    if ! _both_installed && ! _in_service; then
+        start_paqet
+        return
+    fi
+
+    rm -f "$INSTALL_DIR/.stopped" /run/paqctl.stopped "$INSTALL_DIR/.stopped-gfk" 2>/dev/null || true
     if is_gfk_running; then
         log_warn "gfw-knocker is already running"
         return 0
     fi
 
-    if [ ! -d "$GFK_DIR" ] || [ ! -f "$GFK_DIR/quic_server.py" ]; then
-        log_error "gfw-knocker not installed. Use 'Install additional backend' first."
-        return 1
-    fi
-
-    if [ ! -f "$GFK_DIR/parameters.py" ]; then
-        generate_gfk_config 2>/dev/null || true
-    fi
-
     log_info "Starting gfw-knocker backend..."
+    BACKEND="gfw-knocker" _apply_firewall
 
-    # Apply GFK firewall rules
-    local _saved_backend="$BACKEND"
-    BACKEND="gfw-knocker"
-    _apply_firewall
-    BACKEND="$_saved_backend"
-
-    (umask 077; touch /var/log/gfk-backend.log)
+    (umask 077; : > /var/log/gfk-backend.log)
 
     if [ "$ROLE" = "server" ]; then
         # Start Xray if not running
-        if command -v xray &>/dev/null || [ -x /usr/local/bin/xray ] || [ -x /usr/local/x-ui/bin/xray-linux-amd64 ]; then
-            if ! pgrep -f "xray run" &>/dev/null; then
-                systemctl start xray 2>/dev/null || xray run -c /usr/local/etc/xray/config.json &>/dev/null &
+        if check_xray_installed; then
+            if ! pgrep -x xray &>/dev/null && ! pgrep -f "xray-linux" &>/dev/null; then
+                systemctl start xray 2>/dev/null || nohup xray run -c /usr/local/etc/xray/config.json &>/dev/null < /dev/null &
                 sleep 2
             fi
         fi
-        # Run from GFK_DIR so relative script paths work
-        pushd "$GFK_DIR" >/dev/null
-        nohup "$INSTALL_DIR/venv/bin/python" "$GFK_DIR/mainserver.py" > /var/log/gfk-backend.log 2>&1 &
-        popd >/dev/null
+        (cd "$GFK_DIR" && exec nohup "$INSTALL_DIR/venv/bin/python" "$GFK_DIR/mainserver.py" >> /var/log/gfk-backend.log 2>&1 < /dev/null) &
     else
-        if [ -x "$INSTALL_DIR/bin/gfk-client.sh" ]; then
-            nohup "$INSTALL_DIR/bin/gfk-client.sh" > /var/log/gfk-backend.log 2>&1 &
-        else
-            # Run from GFK_DIR so relative script paths work
-            pushd "$GFK_DIR" >/dev/null
-            nohup "$INSTALL_DIR/venv/bin/python" "$GFK_DIR/mainclient.py" > /var/log/gfk-backend.log 2>&1 &
-            popd >/dev/null
-        fi
+        (cd "$GFK_DIR" && exec nohup "$INSTALL_DIR/venv/bin/python" "$GFK_DIR/mainclient.py" >> /var/log/gfk-backend.log 2>&1 < /dev/null) &
     fi
     echo $! > /run/gfk-backend.pid
 
@@ -3807,109 +1694,93 @@ start_gfk_backend() {
         log_success "gfw-knocker backend started"
     else
         log_error "gfw-knocker failed to start. Check: tail /var/log/gfk-backend.log"
+        BACKEND="gfw-knocker" _remove_firewall
         return 1
     fi
 }
 
 # Stop GFK backend only
 stop_gfk_backend() {
-    touch "$INSTALL_DIR/.stopped" /run/paqctl.stopped 2>/dev/null || true
-    if ! is_gfk_running; then
-        log_warn "gfw-knocker is not running"
-        return 0
+    _gfk_installed || { log_warn "gfw-knocker is not installed"; return 0; }
+    if ! _both_installed && ! _in_service; then
+        stop_paqet
+        return
     fi
-
-    log_info "Stopping gfw-knocker backend..."
-
-    if [ -f /run/gfk-backend.pid ]; then
-        local _pid
-        _pid=$(cat /run/gfk-backend.pid 2>/dev/null)
-        if [ -n "$_pid" ] && [[ "$_pid" =~ ^[0-9]+$ ]]; then
-            kill "$_pid" 2>/dev/null
-            sleep 1
-            kill -0 "$_pid" 2>/dev/null && kill -9 "$_pid" 2>/dev/null
-        fi
-        rm -f /run/gfk-backend.pid
-    fi
-
-    pkill -f "${GFK_DIR}/mainserver.py" 2>/dev/null || true
-    pkill -f "${GFK_DIR}/mainclient.py" 2>/dev/null || true
-    pkill -f "${INSTALL_DIR}/bin/gfk-client.sh" 2>/dev/null || true
-    pkill -f "${INSTALL_DIR}/bin/microsocks" 2>/dev/null || true
-
-    # Remove GFK firewall rules
-    local _saved_backend="$BACKEND"
-    BACKEND="gfw-knocker"
-    _remove_firewall
-    BACKEND="$_saved_backend"
-
-    sleep 1
-    if ! is_gfk_running; then
+    [ -z "${_STOPPING_ALL:-}" ] && touch "$INSTALL_DIR/.stopped-gfk" 2>/dev/null
+    if is_gfk_running; then
+        log_info "Stopping gfw-knocker backend..."
+        _stop_gfk_processes
         log_success "gfw-knocker backend stopped"
     else
-        pkill -9 -f "${GFK_DIR}/mainserver.py" 2>/dev/null || true
-        pkill -9 -f "${GFK_DIR}/mainclient.py" 2>/dev/null || true
-        pkill -9 -f "${INSTALL_DIR}/bin/gfk-client.sh" 2>/dev/null || true
-        log_success "gfw-knocker backend stopped (forced)"
+        log_warn "gfw-knocker is not running"
     fi
+    BACKEND="gfw-knocker" _remove_firewall
+    return 0
 }
 
 start_paqet() {
     rm -f "$INSTALL_DIR/.stopped" /run/paqctl.stopped 2>/dev/null || true
-    # Check which backends are installed
-    local paqet_installed=false gfk_installed=false
-    [ -f "$INSTALL_DIR/bin/paqet" ] && paqet_installed=true
-    if [ "$ROLE" = "server" ]; then
-        [ -d "$GFK_DIR" ] && [ -f "$GFK_DIR/quic_server.py" ] && gfk_installed=true
-    else
-        [ -d "$GFK_DIR" ] && [ -f "$GFK_DIR/quic_client.py" ] && gfk_installed=true
+
+    # Both installed: start both, except one that the user stopped on its own
+    if _both_installed; then
+        if ! is_running && ! _in_service && _use_systemd && [ -f /etc/systemd/system/paqctl.service ]; then
+            log_info "Starting backends..."
+            systemctl reset-failed paqctl.service 2>/dev/null
+            systemctl restart paqctl.service 2>/dev/null
+            local _bad=""
+            [ -f "$INSTALL_DIR/.stopped-paqet" ] || is_paqet_running || _bad="paqet"
+            [ -f "$INSTALL_DIR/.stopped-gfk" ] || is_gfk_running || _bad="${_bad:+$_bad and }gfw-knocker"
+            if [ -z "$_bad" ]; then
+                log_success "Backends started"
+                return 0
+            fi
+            log_error "${_bad} failed to start. Check logs: sudo paqctl logs"
+            return 1
+        fi
+        local _skip_paqet=false _skip_gfk=false _rc=0
+        [ -f "$INSTALL_DIR/.stopped-paqet" ] && _skip_paqet=true
+        [ -f "$INSTALL_DIR/.stopped-gfk" ] && _skip_gfk=true
+        [ "$_skip_paqet" = true ] && [ "$_skip_gfk" = true ] && { _skip_paqet=false; _skip_gfk=false; }
+        [ "$_skip_paqet" = true ] || start_paqet_backend || _rc=1
+        [ "$_skip_gfk" = true ] || start_gfk_backend || _rc=1
+        # In the service, one working backend is enough to keep the unit up
+        _in_service && { is_running; return; }
+        return $_rc
     fi
 
-    # If both backends installed, start both
-    if [ "$paqet_installed" = true ] && [ "$gfk_installed" = true ]; then
-        local started_something=false
-        if ! is_paqet_running; then
-            start_paqet_backend && started_something=true
-        else
-            log_warn "paqet is already running"
-        fi
-        if ! is_gfk_running; then
-            start_gfk_backend && started_something=true
-        else
-            log_warn "gfw-knocker is already running"
-        fi
-        [ "$started_something" = true ] && return 0
-        return 0
-    fi
-
-    # Single backend mode - original logic
+    # Single backend mode
     if is_running; then
         log_warn "${BACKEND} is already running"
         return 0
     fi
 
-    log_info "Starting paqet..."
+    if [ "$BACKEND" = "paqet" ] && [ ! -f "$INSTALL_DIR/config.yaml" ]; then
+        generate_paqet_yaml "$INSTALL_DIR/config.yaml" || return 1
+    fi
+
+    log_info "Starting ${BACKEND}..."
     local _direct_start=false
 
-    if command -v systemctl &>/dev/null && [ -d /run/systemd/system ]; then
+    if _use_systemd; then
+        systemctl reset-failed paqctl.service 2>/dev/null
         systemctl start paqctl.service 2>/dev/null
-    elif command -v rc-service &>/dev/null; then
-        rc-service paqctl start 2>/dev/null
+    elif command -v rc-service &>/dev/null && [ -x /etc/init.d/paqctl ]; then
+        # After a crash OpenRC still sees the service as started and refuses to start it
+        rc-service paqctl zap &>/dev/null
+        rc-service paqctl start
     elif [ -x /etc/init.d/paqctl ]; then
-        /etc/init.d/paqctl start 2>/dev/null
+        /etc/init.d/paqctl start
     else
         # Direct start - track for cleanup on failure
         _direct_start=true
         _apply_firewall
-        (umask 077; touch /var/log/paqctl.log)
+        (umask 077; : > /var/log/paqctl.log)
         if [ "$BACKEND" = "gfw-knocker" ]; then
-            if [ "$ROLE" = "client" ] && [ -x "$INSTALL_DIR/bin/gfk-client.sh" ]; then
-                nohup "$INSTALL_DIR/bin/gfk-client.sh" > /var/log/paqctl.log 2>&1 &
-            else
-                nohup "$INSTALL_DIR/venv/bin/python" "$GFK_DIR/mainserver.py" > /var/log/paqctl.log 2>&1 &
-            fi
+            local _main="mainserver.py"
+            [ "$ROLE" = "client" ] && _main="mainclient.py"
+            (cd "$GFK_DIR" && exec nohup "$INSTALL_DIR/venv/bin/python" "$GFK_DIR/$_main" >> /var/log/paqctl.log 2>&1 < /dev/null) &
         else
-            nohup "$INSTALL_DIR/bin/paqet" run -c "$INSTALL_DIR/config.yaml" > /var/log/paqctl.log 2>&1 &
+            nohup "$INSTALL_DIR/bin/paqet" run -c "$INSTALL_DIR/config.yaml" >> /var/log/paqctl.log 2>&1 < /dev/null &
         fi
         echo $! > /run/paqctl.pid
     fi
@@ -3919,97 +1790,60 @@ start_paqet() {
         log_success "${BACKEND} started successfully"
     else
         log_error "${BACKEND} failed to start. Check logs: sudo paqctl logs"
-        # Clean up firewall rules on failure (only for direct start)
-        if [ "$_direct_start" = true ]; then
-            _remove_firewall
-        fi
+        [ "$_direct_start" = true ] && _remove_firewall
         return 1
     fi
 }
 
 stop_paqet() {
+    # Tells the watchdog that this stop is intended
     touch "$INSTALL_DIR/.stopped" /run/paqctl.stopped 2>/dev/null || true
-    # Check which backends are installed
-    local paqet_installed=false gfk_installed=false
-    [ -f "$INSTALL_DIR/bin/paqet" ] && paqet_installed=true
-    if [ "$ROLE" = "server" ]; then
-        [ -d "$GFK_DIR" ] && [ -f "$GFK_DIR/quic_server.py" ] && gfk_installed=true
-    else
-        [ -d "$GFK_DIR" ] && [ -f "$GFK_DIR/quic_client.py" ] && gfk_installed=true
-    fi
 
-    # If both backends installed, stop both
-    if [ "$paqet_installed" = true ] && [ "$gfk_installed" = true ]; then
-        local stopped_something=false
-        if is_paqet_running; then
-            stop_paqet_backend && stopped_something=true
+    if _both_installed; then
+        if ! _in_service && _use_systemd && systemctl is-active paqctl.service &>/dev/null; then
+            systemctl stop paqctl.service 2>/dev/null
         fi
-        if is_gfk_running; then
-            stop_gfk_backend && stopped_something=true
-        fi
-        if [ "$stopped_something" = false ]; then
-            log_warn "No backends are running"
-        fi
+        # Also stops backends that were started outside the service
+        local _STOPPING_ALL=1 _any=false
+        is_paqet_running && { _any=true; stop_paqet_backend; }
+        is_gfk_running && { _any=true; stop_gfk_backend; }
+        BACKEND="paqet" _remove_firewall
+        BACKEND="gfw-knocker" _remove_firewall
+        [ "$_any" = false ] && log_info "All backends are stopped"
         return 0
     fi
 
-    # Single backend mode - original logic
+    # Single backend mode
     if ! is_running; then
-        log_warn "paqet is not running"
-        return 0
-    fi
-
-    log_info "Stopping paqet..."
-
-    if command -v systemctl &>/dev/null && [ -d /run/systemd/system ]; then
-        systemctl stop paqctl.service 2>/dev/null
-    elif command -v rc-service &>/dev/null; then
-        rc-service paqctl stop 2>/dev/null
-    elif [ -x /etc/init.d/paqctl ]; then
-        /etc/init.d/paqctl stop 2>/dev/null
-    else
-        if [ -f /run/paqctl.pid ]; then
-            local _pid
-            _pid=$(cat /run/paqctl.pid 2>/dev/null)
-            if [ -n "$_pid" ]; then
-                kill "$_pid" 2>/dev/null
-                local _count=0
-                while kill -0 "$_pid" 2>/dev/null && [ $_count -lt 10 ]; do
-                    sleep 1
-                    _count=$((_count + 1))
-                done
-                kill -0 "$_pid" 2>/dev/null && kill -9 "$_pid" 2>/dev/null
-            fi
-            rm -f /run/paqctl.pid
-        fi
-        # Use specific paths to avoid killing unrelated processes
-        if [ "$BACKEND" = "gfw-knocker" ]; then
-            pkill -f "${GFK_DIR}/mainserver.py" 2>/dev/null || true
-            pkill -f "${GFK_DIR}/mainclient.py" 2>/dev/null || true
-            pkill -f "${INSTALL_DIR}/bin/gfk-client.sh" 2>/dev/null || true
-            pkill -f "${INSTALL_DIR}/bin/microsocks" 2>/dev/null || true
-        else
-            pkill -f "${INSTALL_DIR}/bin/paqet run -c" 2>/dev/null || true
-        fi
+        # A service that crashes at every start waits for its next try, and must stop too
+        _use_systemd && ! _in_service && systemctl stop paqctl.service 2>/dev/null
+        log_warn "${BACKEND} is not running"
         _remove_firewall
+        return 0
     fi
 
-    sleep 1
-    if ! is_running; then
-        log_success "${BACKEND} stopped"
-    else
-        log_warn "${BACKEND} may still be running, force killing..."
-        if [ "$BACKEND" = "gfw-knocker" ]; then
-            pkill -9 -f "${GFK_DIR}/mainserver.py" 2>/dev/null || true
-            pkill -9 -f "${GFK_DIR}/mainclient.py" 2>/dev/null || true
-            pkill -9 -f "${INSTALL_DIR}/bin/gfk-client.sh" 2>/dev/null || true
-            pkill -9 -f "${INSTALL_DIR}/bin/microsocks" 2>/dev/null || true
-        else
-            pkill -9 -f "${INSTALL_DIR}/bin/paqet run -c" 2>/dev/null || true
-        fi
-        sleep 1
-        log_success "${BACKEND} stopped"
+    log_info "Stopping ${BACKEND}..."
+
+    if _use_systemd; then
+        systemctl stop paqctl.service 2>/dev/null
+    elif command -v rc-service &>/dev/null && [ -x /etc/init.d/paqctl ]; then
+        rc-service paqctl stop
+    elif [ -x /etc/init.d/paqctl ]; then
+        /etc/init.d/paqctl stop
     fi
+    # Whatever is left was started outside the service
+    if [ "$BACKEND" = "gfw-knocker" ]; then
+        _stop_gfk_processes /run/paqctl.pid
+    else
+        _stop_paqet_processes /run/paqctl.pid
+    fi
+    _remove_firewall
+
+    if is_running; then
+        log_error "${BACKEND} is still running"
+        return 1
+    fi
+    log_success "${BACKEND} stopped"
 }
 
 restart_paqet() {
@@ -4022,255 +1856,202 @@ restart_paqet() {
 # Firewall (internal commands)
 #═══════════════════════════════════════════════════════════════════════
 
+# firewall-cmd is slow, so ask it only once per run
 _is_firewalld_active() {
-    command -v firewall-cmd &>/dev/null && firewall-cmd --state 2>/dev/null | grep -q running
+    if [ -z "${_FIREWALLD:-}" ]; then
+        _FIREWALLD=no
+        command -v firewall-cmd &>/dev/null && firewall-cmd --state 2>/dev/null | grep -q '^running' && _FIREWALLD=yes
+    fi
+    [ "$_FIREWALLD" = yes ]
+}
+
+# Network cards that carry the tunnel
+_tunnel_ifaces() {
+    { [ "$BACKEND" = "paqet" ] && echo "$INTERFACE"
+      ip -4 route show default 2>/dev/null | awk '{for (i=1; i<NF; i++) if ($i=="dev") {print $(i+1); exit}}'; } | sort -u
+}
+
+# The fq queue (common with BBR) allows 100 waiting packets per flow. The whole tunnel is one flow, so
+# larger bursts are dropped, sending fails with "No buffer space available" and downloads break off.
+_send_queue_ok() {
+    ! tc qdisc show dev "$1" 2>/dev/null | awk '$2=="fq" {for (i=1; i<NF; i++) if ($i=="flow_limit" && $(i+1)+0 < 1000) print}' | grep -q .
+}
+
+_fix_send_queue() {
+    command -v tc &>/dev/null || return 0
+    local _dev _root _class _fq="fq limit 20000 flow_limit 10000"
+    for _dev in $(_tunnel_ifaces); do
+        _send_queue_ok "$_dev" && continue
+        _root=$(tc qdisc show dev "$_dev" 2>/dev/null | awk '/ root /{print $2, $3; exit}')
+        case "$_root" in
+            "fq "*)
+                # shellcheck disable=SC2086
+                tc qdisc replace dev "$_dev" root $_fq 2>/dev/null ;;
+            "mq "*)
+                # Cards with several queues have one fq per queue. The default mq (0:) cannot be changed in place.
+                if [ "$_root" = "mq 0:" ]; then
+                    tc qdisc replace dev "$_dev" root handle 7a70: mq 2>/dev/null || continue
+                fi
+                for _class in $(tc class show dev "$_dev" 2>/dev/null | awk '$2=="mq"{print $3}'); do
+                    # shellcheck disable=SC2086
+                    tc qdisc replace dev "$_dev" parent "$_class" $_fq 2>/dev/null
+                done ;;
+        esac
+    done
+    return 0
+}
+
+# One line per rule: family, table, chain, then the match
+_firewall_rules() {
+    local _p _t='-m comment --comment paqctl'
+    if [ "$BACKEND" = "gfw-knocker" ]; then
+        if [ "$ROLE" = "server" ]; then _p="${GFK_VIO_PORT:-45000}"; else _p="${GFK_VIO_CLIENT_PORT:-40000}"; fi
+        echo "ipv4 raw PREROUTING -p tcp --dport $_p $_t -j NOTRACK"
+        echo "ipv4 raw OUTPUT -p tcp --sport $_p $_t -j NOTRACK"
+        echo "ipv4 filter INPUT -p tcp --dport $_p $_t -j DROP"
+        echo "ipv4 filter OUTPUT -p tcp --sport $_p --tcp-flags RST RST $_t -j DROP"
+        echo "ipv6 filter INPUT -p tcp --dport $_p $_t -j DROP"
+        echo "ipv6 filter OUTPUT -p tcp --sport $_p --tcp-flags RST RST $_t -j DROP"
+    elif [ "$ROLE" = "server" ]; then
+        _p="${LISTEN_PORT:-8443}"
+        local _f
+        for _f in ipv4 ipv6; do
+            echo "$_f raw PREROUTING -p tcp --dport $_p $_t -j NOTRACK"
+            echo "$_f raw OUTPUT -p tcp --sport $_p $_t -j NOTRACK"
+            echo "$_f mangle OUTPUT -p tcp --sport $_p --tcp-flags RST RST $_t -j DROP"
+        done
+    fi
+}
+
+# _rule check|add|remove family table chain match...
+_rule() {
+    local _action="$1" _fam="$2" _table="$3" _chain="$4"
+    shift 4
+    if _is_firewalld_active; then
+        case "$_action" in
+            check)  firewall-cmd --direct --query-rule "$_fam" "$_table" "$_chain" 0 "$@" &>/dev/null ;;
+            # The permanent copy survives a firewalld reload. Stopping the service removes both.
+            add)    firewall-cmd --direct --add-rule "$_fam" "$_table" "$_chain" 0 "$@" &>/dev/null || return 1
+                    firewall-cmd --permanent --direct --add-rule "$_fam" "$_table" "$_chain" 0 "$@" &>/dev/null
+                    return 0 ;;
+            remove) firewall-cmd --direct --remove-rule "$_fam" "$_table" "$_chain" 0 "$@" &>/dev/null
+                    firewall-cmd --permanent --direct --remove-rule "$_fam" "$_table" "$_chain" 0 "$@" &>/dev/null ;;
+        esac
+        return
+    fi
+    local _ipt="iptables"
+    [ "$_fam" = "ipv6" ] && _ipt="ip6tables"
+    command -v "$_ipt" &>/dev/null || return 1
+    case "$_action" in
+        check)  "$_ipt" -w -t "$_table" -C "$_chain" "$@" 2>/dev/null ;;
+        add)    "$_ipt" -w -t "$_table" -I "$_chain" 1 "$@" 2>/dev/null ;;
+        remove) while "$_ipt" -w -t "$_table" -D "$_chain" "$@" 2>/dev/null; do :; done ;;
+    esac
 }
 
 _apply_firewall() {
+    # Runs at every start. The watchdog looks at this file.
+    : > /run/paqctl.started 2>/dev/null
+    _fix_send_queue
+    local _rules _fam _rest
+    _rules=$(_firewall_rules)
+    [ -z "$_rules" ] && return 0
     if ! _is_firewalld_active && ! command -v iptables &>/dev/null; then
         echo -e "${YELLOW}[!]${NC} No firewall backend found (iptables or firewalld)." >&2
-        return 1
-    fi
-
-    if [ "$BACKEND" = "gfw-knocker" ]; then
-        local vio_port
-        if [ "$ROLE" = "server" ]; then
-            vio_port="${GFK_VIO_PORT:-45000}"
-        else
-            vio_port="${GFK_VIO_CLIENT_PORT:-40000}"
-        fi
-
-        if _is_firewalld_active; then
-            firewall-cmd --direct --query-rule ipv4 raw PREROUTING 0 -p tcp --dport "$vio_port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || \
-                firewall-cmd --direct --add-rule ipv4 raw PREROUTING 0 -p tcp --dport "$vio_port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || true
-            firewall-cmd --direct --query-rule ipv4 raw OUTPUT 0 -p tcp --sport "$vio_port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || \
-                firewall-cmd --direct --add-rule ipv4 raw OUTPUT 0 -p tcp --sport "$vio_port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || true
-            firewall-cmd --direct --query-rule ipv4 filter INPUT 0 -p tcp --dport "$vio_port" -m comment --comment "paqctl" -j DROP 2>/dev/null || \
-                firewall-cmd --direct --add-rule ipv4 filter INPUT 0 -p tcp --dport "$vio_port" -m comment --comment "paqctl" -j DROP 2>/dev/null || \
-                echo -e "${YELLOW}[!]${NC} Failed to add VIO port DROP rule via firewalld" >&2
-            firewall-cmd --direct --query-rule ipv4 filter OUTPUT 0 -p tcp --sport "$vio_port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null || \
-                firewall-cmd --direct --add-rule ipv4 filter OUTPUT 0 -p tcp --sport "$vio_port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null || \
-                echo -e "${YELLOW}[!]${NC} Failed to add RST DROP rule via firewalld" >&2
-            firewall-cmd --direct --query-rule ipv6 filter INPUT 0 -p tcp --dport "$vio_port" -m comment --comment "paqctl" -j DROP 2>/dev/null || \
-                firewall-cmd --direct --add-rule ipv6 filter INPUT 0 -p tcp --dport "$vio_port" -m comment --comment "paqctl" -j DROP 2>/dev/null || true
-            firewall-cmd --direct --query-rule ipv6 filter OUTPUT 0 -p tcp --sport "$vio_port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null || \
-                firewall-cmd --direct --add-rule ipv6 filter OUTPUT 0 -p tcp --sport "$vio_port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null || true
-        else
-            local TAG="paqctl"
-            modprobe iptable_raw 2>/dev/null || true
-            iptables -t raw -C PREROUTING -p tcp --dport "$vio_port" -m comment --comment "$TAG" -j NOTRACK 2>/dev/null || \
-                iptables -t raw -I PREROUTING 1 -p tcp --dport "$vio_port" -m comment --comment "$TAG" -j NOTRACK 2>/dev/null || true
-            iptables -t raw -C OUTPUT -p tcp --sport "$vio_port" -m comment --comment "$TAG" -j NOTRACK 2>/dev/null || \
-                iptables -t raw -I OUTPUT 1 -p tcp --sport "$vio_port" -m comment --comment "$TAG" -j NOTRACK 2>/dev/null || true
-            iptables -C INPUT -p tcp --dport "$vio_port" -m comment --comment "$TAG" -j DROP 2>/dev/null || \
-                iptables -I INPUT 1 -p tcp --dport "$vio_port" -m comment --comment "$TAG" -j DROP 2>/dev/null || \
-                echo -e "${YELLOW}[!]${NC} Failed to add VIO port DROP rule" >&2
-            iptables -C OUTPUT -p tcp --sport "$vio_port" --tcp-flags RST RST -m comment --comment "$TAG" -j DROP 2>/dev/null || \
-                iptables -I OUTPUT 1 -p tcp --sport "$vio_port" --tcp-flags RST RST -m comment --comment "$TAG" -j DROP 2>/dev/null || \
-                echo -e "${YELLOW}[!]${NC} Failed to add RST DROP rule" >&2
-            if command -v ip6tables &>/dev/null; then
-                ip6tables -C INPUT -p tcp --dport "$vio_port" -m comment --comment "$TAG" -j DROP 2>/dev/null || \
-                    ip6tables -I INPUT 1 -p tcp --dport "$vio_port" -m comment --comment "$TAG" -j DROP 2>/dev/null || true
-                ip6tables -C OUTPUT -p tcp --sport "$vio_port" --tcp-flags RST RST -m comment --comment "$TAG" -j DROP 2>/dev/null || \
-                    ip6tables -I OUTPUT 1 -p tcp --sport "$vio_port" --tcp-flags RST RST -m comment --comment "$TAG" -j DROP 2>/dev/null || true
-            fi
-        fi
         return 0
     fi
-
-    [ "$ROLE" != "server" ] && return 0
-    local port="${LISTEN_PORT:-8443}"
-
-    if _is_firewalld_active; then
-        firewall-cmd --direct --query-rule ipv4 raw PREROUTING 0 -p tcp --dport "$port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || \
-            firewall-cmd --direct --add-rule ipv4 raw PREROUTING 0 -p tcp --dport "$port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || \
-            echo -e "${YELLOW}[!]${NC} Failed to add PREROUTING NOTRACK rule via firewalld" >&2
-        firewall-cmd --direct --query-rule ipv4 raw OUTPUT 0 -p tcp --sport "$port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || \
-            firewall-cmd --direct --add-rule ipv4 raw OUTPUT 0 -p tcp --sport "$port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || \
-            echo -e "${YELLOW}[!]${NC} Failed to add OUTPUT NOTRACK rule via firewalld" >&2
-        firewall-cmd --direct --query-rule ipv4 mangle OUTPUT 0 -p tcp --sport "$port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null || \
-            firewall-cmd --direct --add-rule ipv4 mangle OUTPUT 0 -p tcp --sport "$port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null || \
-            echo -e "${YELLOW}[!]${NC} Failed to add RST DROP rule via firewalld" >&2
-        firewall-cmd --direct --query-rule ipv6 raw PREROUTING 0 -p tcp --dport "$port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || \
-            firewall-cmd --direct --add-rule ipv6 raw PREROUTING 0 -p tcp --dport "$port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || true
-        firewall-cmd --direct --query-rule ipv6 raw OUTPUT 0 -p tcp --sport "$port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || \
-            firewall-cmd --direct --add-rule ipv6 raw OUTPUT 0 -p tcp --sport "$port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || true
-        firewall-cmd --direct --query-rule ipv6 mangle OUTPUT 0 -p tcp --sport "$port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null || \
-            firewall-cmd --direct --add-rule ipv6 mangle OUTPUT 0 -p tcp --sport "$port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null || true
-    else
-        local TAG="paqctl"
-        modprobe iptable_raw 2>/dev/null || true
-        modprobe iptable_mangle 2>/dev/null || true
-        iptables -t raw -C PREROUTING -p tcp --dport "$port" -m comment --comment "$TAG" -j NOTRACK 2>/dev/null || \
-            iptables -t raw -I PREROUTING 1 -p tcp --dport "$port" -m comment --comment "$TAG" -j NOTRACK 2>/dev/null || \
-            echo -e "${YELLOW}[!]${NC} Failed to add PREROUTING NOTRACK rule" >&2
-        iptables -t raw -C OUTPUT -p tcp --sport "$port" -m comment --comment "$TAG" -j NOTRACK 2>/dev/null || \
-            iptables -t raw -I OUTPUT 1 -p tcp --sport "$port" -m comment --comment "$TAG" -j NOTRACK 2>/dev/null || \
-            echo -e "${YELLOW}[!]${NC} Failed to add OUTPUT NOTRACK rule" >&2
-        iptables -t mangle -C OUTPUT -p tcp --sport "$port" -m comment --comment "$TAG" --tcp-flags RST RST -j DROP 2>/dev/null || \
-            iptables -t mangle -I OUTPUT 1 -p tcp --sport "$port" -m comment --comment "$TAG" --tcp-flags RST RST -j DROP 2>/dev/null || \
-            echo -e "${YELLOW}[!]${NC} Failed to add RST DROP rule" >&2
-        if command -v ip6tables &>/dev/null; then
-            ip6tables -t raw -C PREROUTING -p tcp --dport "$port" -m comment --comment "$TAG" -j NOTRACK 2>/dev/null || \
-                ip6tables -t raw -I PREROUTING 1 -p tcp --dport "$port" -m comment --comment "$TAG" -j NOTRACK 2>/dev/null || true
-            ip6tables -t raw -C OUTPUT -p tcp --sport "$port" -m comment --comment "$TAG" -j NOTRACK 2>/dev/null || \
-                ip6tables -t raw -I OUTPUT 1 -p tcp --sport "$port" -m comment --comment "$TAG" -j NOTRACK 2>/dev/null || true
-            ip6tables -t mangle -C OUTPUT -p tcp --sport "$port" -m comment --comment "$TAG" --tcp-flags RST RST -j DROP 2>/dev/null || \
-                ip6tables -t mangle -I OUTPUT 1 -p tcp --sport "$port" -m comment --comment "$TAG" --tcp-flags RST RST -j DROP 2>/dev/null || true
-        fi
-    fi
+    modprobe iptable_raw 2>/dev/null || true
+    modprobe iptable_mangle 2>/dev/null || true
+    while read -r _fam _rest; do
+        # shellcheck disable=SC2086
+        _rule check "$_fam" $_rest || _rule add "$_fam" $_rest || \
+            { [ "$_fam" = "ipv4" ] && echo -e "${YELLOW}[!]${NC} Failed to add firewall rule: $_rest" >&2; }
+    done <<< "$_rules"
+    return 0
 }
 
 _remove_firewall() {
-    if ! _is_firewalld_active && ! command -v iptables &>/dev/null; then
-        return 0
-    fi
-
-    if [ "$BACKEND" = "gfw-knocker" ]; then
-        local vio_port
-        if [ "$ROLE" = "server" ]; then
-            vio_port="${GFK_VIO_PORT:-45000}"
-        else
-            vio_port="${GFK_VIO_CLIENT_PORT:-40000}"
-        fi
-
-        if _is_firewalld_active; then
-            firewall-cmd --direct --remove-rule ipv4 raw PREROUTING 0 -p tcp --dport "$vio_port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || true
-            firewall-cmd --direct --remove-rule ipv4 raw OUTPUT 0 -p tcp --sport "$vio_port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || true
-            firewall-cmd --direct --remove-rule ipv4 filter INPUT 0 -p tcp --dport "$vio_port" -m comment --comment "paqctl" -j DROP 2>/dev/null || true
-            firewall-cmd --direct --remove-rule ipv4 filter OUTPUT 0 -p tcp --sport "$vio_port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null || true
-            firewall-cmd --direct --remove-rule ipv6 filter INPUT 0 -p tcp --dport "$vio_port" -m comment --comment "paqctl" -j DROP 2>/dev/null || true
-            firewall-cmd --direct --remove-rule ipv6 filter OUTPUT 0 -p tcp --sport "$vio_port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null || true
-        else
-            local TAG="paqctl"
-            iptables -t raw -D PREROUTING -p tcp --dport "$vio_port" -m comment --comment "$TAG" -j NOTRACK 2>/dev/null || true
-            iptables -t raw -D OUTPUT -p tcp --sport "$vio_port" -m comment --comment "$TAG" -j NOTRACK 2>/dev/null || true
-            iptables -t raw -D PREROUTING -p tcp --dport "$vio_port" -j NOTRACK 2>/dev/null || true
-            iptables -t raw -D OUTPUT -p tcp --sport "$vio_port" -j NOTRACK 2>/dev/null || true
-            iptables -D INPUT -p tcp --dport "$vio_port" -m comment --comment "$TAG" -j DROP 2>/dev/null || true
-            iptables -D OUTPUT -p tcp --sport "$vio_port" --tcp-flags RST RST -m comment --comment "$TAG" -j DROP 2>/dev/null || true
-            iptables -D INPUT -p tcp --dport "$vio_port" -j DROP 2>/dev/null || true
-            iptables -D OUTPUT -p tcp --sport "$vio_port" --tcp-flags RST RST -j DROP 2>/dev/null || true
-            if command -v ip6tables &>/dev/null; then
-                ip6tables -D INPUT -p tcp --dport "$vio_port" -m comment --comment "$TAG" -j DROP 2>/dev/null || true
-                ip6tables -D OUTPUT -p tcp --sport "$vio_port" --tcp-flags RST RST -m comment --comment "$TAG" -j DROP 2>/dev/null || true
-                ip6tables -D INPUT -p tcp --dport "$vio_port" -j DROP 2>/dev/null || true
-                ip6tables -D OUTPUT -p tcp --sport "$vio_port" --tcp-flags RST RST -j DROP 2>/dev/null || true
-            fi
-        fi
-        return 0
-    fi
-
-    [ "$ROLE" != "server" ] && return 0
-    local port="${LISTEN_PORT:-8443}"
-
-    if _is_firewalld_active; then
-        firewall-cmd --direct --remove-rule ipv4 raw PREROUTING 0 -p tcp --dport "$port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || true
-        firewall-cmd --direct --remove-rule ipv4 raw OUTPUT 0 -p tcp --sport "$port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || true
-        firewall-cmd --direct --remove-rule ipv4 mangle OUTPUT 0 -p tcp --sport "$port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null || true
-        firewall-cmd --direct --remove-rule ipv6 raw PREROUTING 0 -p tcp --dport "$port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || true
-        firewall-cmd --direct --remove-rule ipv6 raw OUTPUT 0 -p tcp --sport "$port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || true
-        firewall-cmd --direct --remove-rule ipv6 mangle OUTPUT 0 -p tcp --sport "$port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null || true
-    else
-        local TAG="paqctl"
-        iptables -t raw -D PREROUTING -p tcp --dport "$port" -m comment --comment "$TAG" -j NOTRACK 2>/dev/null || true
-        iptables -t raw -D OUTPUT -p tcp --sport "$port" -m comment --comment "$TAG" -j NOTRACK 2>/dev/null || true
-        iptables -t mangle -D OUTPUT -p tcp --sport "$port" -m comment --comment "$TAG" --tcp-flags RST RST -j DROP 2>/dev/null || true
-        iptables -t raw -D PREROUTING -p tcp --dport "$port" -j NOTRACK 2>/dev/null || true
-        iptables -t raw -D OUTPUT -p tcp --sport "$port" -j NOTRACK 2>/dev/null || true
-        iptables -t mangle -D OUTPUT -p tcp --sport "$port" --tcp-flags RST RST -j DROP 2>/dev/null || true
-        if command -v ip6tables &>/dev/null; then
-            ip6tables -t raw -D PREROUTING -p tcp --dport "$port" -m comment --comment "$TAG" -j NOTRACK 2>/dev/null || true
-            ip6tables -t raw -D OUTPUT -p tcp --sport "$port" -m comment --comment "$TAG" -j NOTRACK 2>/dev/null || true
-            ip6tables -t mangle -D OUTPUT -p tcp --sport "$port" -m comment --comment "$TAG" --tcp-flags RST RST -j DROP 2>/dev/null || true
-            ip6tables -t raw -D PREROUTING -p tcp --dport "$port" -j NOTRACK 2>/dev/null || true
-            ip6tables -t raw -D OUTPUT -p tcp --sport "$port" -j NOTRACK 2>/dev/null || true
-            ip6tables -t mangle -D OUTPUT -p tcp --sport "$port" --tcp-flags RST RST -j DROP 2>/dev/null || true
-        fi
-    fi
+    local _rules _fam _rest
+    _rules=$(_firewall_rules)
+    [ -z "$_rules" ] && return 0
+    while read -r _fam _rest; do
+        # shellcheck disable=SC2086
+        _rule remove "$_fam" $_rest
+        # Early versions added the same rules without the comment
+        # shellcheck disable=SC2086
+        _is_firewalld_active || _rule remove "$_fam" ${_rest/ -m comment --comment paqctl/}
+    done <<< "$_rules"
+    return 0
 }
 
 # Remove ALL paqctl-tagged firewall rules (for complete uninstall)
-_remove_all_paqctl_firewall_rules() {
-    # firewalld: remove paqctl-tagged direct rules
-    if _is_firewalld_active; then
-        local _rules
-        _rules=$(firewall-cmd --direct --get-all-rules 2>/dev/null) || true
-        if [ -n "$_rules" ]; then
-            echo "$_rules" | grep "paqctl" | while IFS= read -r _rule; do
-                firewall-cmd --direct --remove-rule $_rule 2>/dev/null || true
-                firewall-cmd --permanent --direct --remove-rule $_rule 2>/dev/null || true
-            done
-        fi
-        return 0
-    fi
-
-    command -v iptables &>/dev/null || return 0
-    local TAG="paqctl"
-
-    # Remove all rules with "paqctl" comment from all tables
-    # Loop to remove multiple rules if port was changed
-    local i
-    for i in {1..10}; do
-        iptables -t raw -S 2>/dev/null | grep -q "paqctl" || break
-        iptables -t raw -S 2>/dev/null | grep "paqctl" | while read -r rule; do
-            # Convert -A to -D for deletion
-            local del_rule="${rule/-A /-D }"
-            eval "iptables -t raw $del_rule" 2>/dev/null || true
-        done
-    done
-
-    for i in {1..10}; do
-        iptables -t mangle -S 2>/dev/null | grep -q "paqctl" || break
-        iptables -t mangle -S 2>/dev/null | grep "paqctl" | while read -r rule; do
-            local del_rule="${rule/-A /-D }"
-            eval "iptables -t mangle $del_rule" 2>/dev/null || true
-        done
-    done
-
-    for i in {1..10}; do
-        iptables -S 2>/dev/null | grep -q "paqctl" || break
-        iptables -S 2>/dev/null | grep "paqctl" | while read -r rule; do
-            local del_rule="${rule/-A /-D }"
-            eval "iptables $del_rule" 2>/dev/null || true
-        done
-    done
-
-    # Same for IPv6
-    if command -v ip6tables &>/dev/null; then
-        for i in {1..10}; do
-            ip6tables -t raw -S 2>/dev/null | grep -q "paqctl" || break
-            ip6tables -t raw -S 2>/dev/null | grep "paqctl" | while read -r rule; do
-                local del_rule="${rule/-A /-D }"
-                eval "ip6tables -t raw $del_rule" 2>/dev/null || true
-            done
-        done
-
-        for i in {1..10}; do
-            ip6tables -t mangle -S 2>/dev/null | grep -q "paqctl" || break
-            ip6tables -t mangle -S 2>/dev/null | grep "paqctl" | while read -r rule; do
-                local del_rule="${rule/-A /-D }"
-                eval "ip6tables -t mangle $del_rule" 2>/dev/null || true
-            done
-        done
-
-        for i in {1..10}; do
-            ip6tables -S 2>/dev/null | grep -q "paqctl" || break
-            ip6tables -S 2>/dev/null | grep "paqctl" | while read -r rule; do
-                local del_rule="${rule/-A /-D }"
-                eval "ip6tables $del_rule" 2>/dev/null || true
-            done
-        done
-    fi
+# True when every IPv4 rule that this backend and role need is present
+_firewall_ok() {
+    local _fam _rest
+    while read -r _fam _rest; do
+        [ "$_fam" = "ipv4" ] || continue
+        # shellcheck disable=SC2086
+        _rule check "$_fam" $_rest || return 1
+    done <<< "$(_firewall_rules)"
+    return 0
 }
 
-_persist_firewall() {
-    persist_iptables_rules
+# Remove all paqctl-tagged firewall rules, also for ports that are no longer in use.
+# Banned addresses stay banned, unless the argument is "all" (uninstall).
+_remove_all_paqctl_firewall_rules() {
+    local _tag='--comment "?paqctl"?( |$)'
+    [ "${1:-}" = "all" ] && _tag='--comment "?paqctl(-ban)?"?( |$)'
+    local _rule_line _ipt _table _perm _file
+    if _is_firewalld_active; then
+        for _perm in "" "--permanent"; do
+            # shellcheck disable=SC2086
+            firewall-cmd $_perm --direct --get-all-rules 2>/dev/null | grep -E -- "$_tag" | while IFS= read -r _rule_line; do
+                # shellcheck disable=SC2086
+                firewall-cmd $_perm --direct --remove-rule $_rule_line &>/dev/null < /dev/null || true
+            done
+        done
+    fi
+    for _ipt in iptables ip6tables; do
+        command -v "$_ipt" &>/dev/null || continue
+        for _table in raw mangle filter; do
+            "$_ipt" -w -t "$_table" -S 2>/dev/null | grep -E -- "$_tag" | while read -r _ _rule_line; do
+                _rule_line="${_rule_line//\"/}"
+                # shellcheck disable=SC2086
+                "$_ipt" -w -t "$_table" -D $_rule_line 2>/dev/null < /dev/null || true
+            done
+        done
+    done
+    # Older versions saved the rules, so they came back at boot
+    for _file in /etc/iptables/rules.v4 /etc/iptables/rules.v6 /etc/iptables/rules-save /etc/iptables/rules6-save \
+                 /etc/sysconfig/iptables /etc/sysconfig/ip6tables; do
+        [ -f "$_file" ] && sed -i -E "/$_tag/d" "$_file"
+    done
+    return 0
 }
 
 #═══════════════════════════════════════════════════════════════════════
 # Status & Info
 #═══════════════════════════════════════════════════════════════════════
+
+# Main process of a backend
+_backend_pid() {
+    if [ "$1" = "gfw-knocker" ]; then
+        pgrep -f "${GFK_DIR}/main(server|client).py" 2>/dev/null | head -1
+    else
+        pgrep -f "${INSTALL_DIR}/bin/paqet run -c" 2>/dev/null | head -1
+    fi
+}
+
+# "1d 2h 3m" since a process started
+_process_uptime() {
+    local _ticks _hz _up
+    _ticks=$(sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | awk '{print $20}')
+    [[ "$_ticks" =~ ^[0-9]+$ ]] || return 1
+    _hz=$(getconf CLK_TCK 2>/dev/null || echo 100)
+    _up=$(( $(cut -d. -f1 /proc/uptime) - _ticks / _hz ))
+    [ "$_up" -ge 86400 ] && printf '%dd ' $((_up / 86400))
+    printf '%dh %dm' $(( (_up % 86400) / 3600 )) $(( (_up % 3600) / 60 ))
+}
 
 show_status() {
     echo ""
@@ -4280,68 +2061,47 @@ show_status() {
     echo ""
 
     # Running status
-    if is_running; then
+    local pid
+    if _backend_running "$BACKEND"; then
         echo -e "  Status:     ${GREEN}● Running${NC}"
-        # Uptime
-        if command -v systemctl &>/dev/null && [ -d /run/systemd/system ]; then
-            local started
-            started=$(systemctl show paqctl.service --property=ActiveEnterTimestamp 2>/dev/null | cut -d= -f2)
-            if [ -n "$started" ]; then
-                local started_ts
-                started_ts=$(date -d "$started" +%s 2>/dev/null || echo 0)
-                if [ "$started_ts" -gt 0 ] 2>/dev/null; then
-                    local now=$(date +%s)
-                    local up=$((now - started_ts))
-                    local days=$((up / 86400))
-                    local hours=$(( (up % 86400) / 3600 ))
-                    local mins=$(( (up % 3600) / 60 ))
-                    if [ "$days" -gt 0 ]; then
-                        echo -e "  Uptime:     ${days}d ${hours}h ${mins}m"
-                    else
-                        echo -e "  Uptime:     ${hours}h ${mins}m"
-                    fi
-                fi
-            fi
-        fi
-        # PID
-        local pid
-        if [ "$BACKEND" = "gfw-knocker" ]; then
-            pid=$(pgrep -f "mainserver.py|mainclient.py" 2>/dev/null | head -1)
-        else
-            pid=$(pgrep -f "paqet run -c" 2>/dev/null | head -1)
-        fi
-        [ -n "$pid" ] && echo -e "  PID:        $pid"
-
-        # CPU/RAM of process
+        pid=$(_backend_pid "$BACKEND")
         if [ -n "$pid" ]; then
+            echo -e "  Uptime:     $(_process_uptime "$pid")"
+            echo -e "  PID:        $pid"
             local cpu_mem
             cpu_mem=$(ps -p "$pid" -o %cpu=,%mem= 2>/dev/null | head -1)
             if [ -n "$cpu_mem" ]; then
-                local cpu=$(echo "$cpu_mem" | awk '{print $1}')
-                local mem=$(echo "$cpu_mem" | awk '{print $2}')
-                echo -e "  CPU:        ${cpu}%"
-                echo -e "  Memory:     ${mem}%"
+                echo -e "  CPU:        $(echo "$cpu_mem" | awk '{print $1}')%"
+                echo -e "  Memory:     $(echo "$cpu_mem" | awk '{print $2}')%"
             fi
         fi
     else
         echo -e "  Status:     ${RED}● Stopped${NC}"
+    fi
+    if _both_installed; then
+        local _other="gfw-knocker"
+        [ "$BACKEND" = "gfw-knocker" ] && _other="paqet"
+        if _backend_running "$_other"; then
+            echo -e "  ${_other}: ${GREEN}● Running${NC} ${DIM}(second backend)${NC}"
+        else
+            echo -e "  ${_other}: ${RED}● Stopped${NC} ${DIM}(second backend)${NC}"
+        fi
     fi
 
     echo ""
     echo -e "  ${DIM}── Configuration ──${NC}"
     echo -e "  Backend:    ${BOLD}${BACKEND}${NC}"
     echo -e "  Role:       ${BOLD}${ROLE}${NC}"
-    echo -e "  Version:    ${PAQET_VERSION}"
 
     if [ "$BACKEND" = "gfw-knocker" ]; then
+        echo -e "  Version:    paqctl ${VERSION}"
         echo -e "  Server IP:  ${GFK_SERVER_IP}"
-        echo -e "  VIO port:   ${GFK_VIO_PORT}"
-        echo -e "  QUIC port:  ${GFK_QUIC_PORT}"
+        echo -e "  VIO port:   ${GFK_VIO_PORT:-45000}"
+        echo -e "  QUIC port:  ${GFK_QUIC_PORT:-25000}"
         if [ "$ROLE" = "server" ]; then
             if [ "${XRAY_PANEL_DETECTED:-false}" = "true" ] && [ -n "${GFK_SOCKS_VIO_PORT:-}" ]; then
-                local _md=""
-                IFS=',' read -ra _pairs <<< "${GFK_PORT_MAPPINGS}"
-                for _p in "${_pairs[@]}"; do
+                local _md="" _p
+                for _p in ${GFK_PORT_MAPPINGS//,/ }; do
                     if [ "${_p%%:*}" = "${GFK_SOCKS_VIO_PORT}" ]; then
                         _md="${_md:+${_md}, }${_p} (SOCKS5)"
                     else
@@ -4356,55 +2116,36 @@ show_status() {
                 echo -e "  SOCKS5:     ${YELLOW}not configured${NC}"
             else
                 echo -e "  Mappings:   ${GFK_PORT_MAPPINGS}"
-                local _srv_port _cli_port
-                _srv_port=$(echo "${GFK_PORT_MAPPINGS:-14000:443}" | cut -d, -f1 | cut -d: -f2)
-                _cli_port=$(echo "${GFK_PORT_MAPPINGS:-14000:443}" | cut -d, -f1 | cut -d: -f1)
-                echo -e "  SOCKS5:     ${GREEN}127.0.0.1:${_srv_port}${NC} (server-side)"
-                echo -e "  Client use: ${GREEN}127.0.0.1:${_cli_port}${NC} (set as proxy on client)"
+                echo -e "  SOCKS5:     ${GREEN}127.0.0.1:$(echo "${GFK_PORT_MAPPINGS:-14000:443}" | cut -d, -f1 | cut -d: -f2)${NC} (server-side)"
+                echo -e "  Client use: ${GREEN}127.0.0.1:$(_gfk_socks_port)${NC} (set as proxy on client)"
             fi
-            echo -e "  Auth code:  ${GFK_AUTH_CODE:0:8}..."
-            local _vio_port="${GFK_VIO_PORT:-45000}"
-            local _input_ok=false _rst_ok=false
-            if iptables -C INPUT -p tcp --dport "$_vio_port" -m comment --comment "paqctl" -j DROP 2>/dev/null || \
-               iptables -C INPUT -p tcp --dport "$_vio_port" -j DROP 2>/dev/null; then
-                _input_ok=true
-            fi
-            if iptables -C OUTPUT -p tcp --sport "$_vio_port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null || \
-               iptables -C OUTPUT -p tcp --sport "$_vio_port" --tcp-flags RST RST -j DROP 2>/dev/null; then
-                _rst_ok=true
-            fi
-            if [ "$_input_ok" = true ] && [ "$_rst_ok" = true ]; then
-                echo -e "  Firewall:   ${GREEN}VIO port blocked${NC}"
-            elif [ "$_input_ok" = true ]; then
-                echo -e "  Firewall:   ${YELLOW}Partial (RST DROP missing)${NC}"
-            else
-                echo -e "  Firewall:   ${RED}VIO port NOT blocked${NC}"
-            fi
+            echo -e "  Auth code:  ${GFK_AUTH_CODE:0:4}..."
         else
             echo -e "  Mappings:   ${GFK_PORT_MAPPINGS}"
-            local _fv
-            if [ -n "${GFK_SOCKS_VIO_PORT:-}" ]; then
-                _fv="$GFK_SOCKS_VIO_PORT"
-            else
-                _fv=$(echo "${GFK_PORT_MAPPINGS:-14000:443}" | cut -d, -f1 | cut -d: -f1)
-            fi
-            echo -e "  Proxy:      ${GREEN}SOCKS5 127.0.0.1:${_fv}${NC} (set as browser proxy)"
+            echo -e "  Proxy:      ${GREEN}SOCKS5 127.0.0.1:$(_gfk_socks_port)${NC} (set as browser proxy)"
         fi
     else
+        echo -e "  Version:    $(_installed_paqet_version)"
         echo -e "  Interface:  ${INTERFACE}"
         echo -e "  Local IP:   ${LOCAL_IP}"
         if [ "$ROLE" = "server" ]; then
             echo -e "  Port:       ${LISTEN_PORT}"
-            echo -e "  Key:        ${ENCRYPTION_KEY:0:8}..."
-            if iptables -t raw -C PREROUTING -p tcp --dport "$LISTEN_PORT" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null; then
-                echo -e "  Firewall:   ${GREEN}Rules active${NC}"
-            else
-                echo -e "  Firewall:   ${RED}Rules missing${NC}"
-            fi
         else
             echo -e "  Server:     ${REMOTE_SERVER}"
-            echo -e "  SOCKS port: ${SOCKS_PORT}"
-            echo -e "  Key:        ${ENCRYPTION_KEY:0:8}..."
+            if [ "${ROUTING_MODE:-socks5}" = "forward" ]; then
+                echo -e "  Forward:    port ${FORWARD_PORT} -> ${FORWARD_TARGET} (tcp+udp)"
+            else
+                echo -e "  SOCKS port: ${SOCKS_PORT}"
+            fi
+        fi
+        echo -e "  Key:        ${ENCRYPTION_KEY:0:4}..."
+        echo -e "  Profile:    ${KCP_PROFILE:-standard} (conn ${KCP_CONN:-2}, MTU ${KCP_MTU:-1200})"
+    fi
+    if [ -n "$(_firewall_rules)" ]; then
+        if _firewall_ok; then
+            echo -e "  Firewall:   ${GREEN}Rules active${NC}"
+        else
+            echo -e "  Firewall:   ${RED}Rules missing${NC}"
         fi
     fi
 
@@ -4422,23 +2163,270 @@ show_status() {
 # Logs
 #═══════════════════════════════════════════════════════════════════════
 
+# Create the boot service for the installed backends (systemd, OpenRC or SysVinit)
+_setup_service() {
+    local _exec_start _working_dir _svc_desc _was_disabled=false
+    if _both_installed; then
+        _svc_desc="Paqet Combined Proxy Service (Paqet + GFK)"
+        _working_dir="${INSTALL_DIR}"
+        _exec_start="/usr/local/bin/paqctl start"
+        rm -f "$INSTALL_DIR/bin/start-both.sh"
+    elif [ "$BACKEND" = "gfw-knocker" ]; then
+        _svc_desc="GFW-knocker Proxy Service"
+        _working_dir="${GFK_DIR}"
+        if [ "$ROLE" = "server" ]; then
+            _exec_start="${INSTALL_DIR}/venv/bin/python ${GFK_DIR}/mainserver.py"
+        else
+            _exec_start="${INSTALL_DIR}/venv/bin/python ${GFK_DIR}/mainclient.py"
+        fi
+    else
+        _svc_desc="Paqet Proxy Service"
+        _working_dir="${INSTALL_DIR}"
+        _exec_start="${INSTALL_DIR}/bin/paqet run -c ${INSTALL_DIR}/config.yaml"
+    fi
+
+    if _use_systemd; then
+        local _unit="/etc/systemd/system/paqctl.service" _mode
+        [ -f "$_unit" ] && ! systemctl is-enabled paqctl.service &>/dev/null && _was_disabled=true
+        if _both_installed; then
+            _mode="Type=oneshot
+RemainAfterExit=yes
+Environment=PAQCTL_IN_SERVICE=1
+ExecStart=${_exec_start}
+ExecStop=/usr/local/bin/paqctl stop
+TimeoutStartSec=120"
+        else
+            _mode="Type=simple
+ExecStartPre=/usr/local/bin/paqctl _apply-firewall
+ExecStart=${_exec_start}
+ExecStopPost=/usr/local/bin/paqctl _remove-firewall
+Restart=on-failure
+RestartSec=5"
+        fi
+        cat > "$_unit" << EOF
+[Unit]
+Description=${_svc_desc}
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+${_mode}
+WorkingDirectory=${_working_dir}
+KillMode=mixed
+KillSignal=SIGTERM
+TimeoutStopSec=30
+LimitNOFILE=65535
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=paqctl
+
+[Install]
+WantedBy=multi-user.target
+EOF
+        systemctl daemon-reload 2>/dev/null || true
+        # Keep the choice of a user who turned auto-start off
+        [ "$_was_disabled" = true ] || systemctl enable paqctl.service 2>/dev/null || true
+        log_success "Systemd service created"
+
+    elif command -v rc-update &>/dev/null; then
+        local _openrc_run _body
+        _openrc_run=$(command -v openrc-run 2>/dev/null || echo "/sbin/openrc-run")
+        [ -f /etc/init.d/paqctl ] && ! rc-update show default 2>/dev/null | grep -q paqctl && _was_disabled=true
+        if _both_installed; then
+            _body='start() {
+    ebegin "Starting paqctl backends"
+    PAQCTL_IN_SERVICE=1 /usr/local/bin/paqctl start
+    eend $?
+}
+
+stop() {
+    ebegin "Stopping paqctl backends"
+    PAQCTL_IN_SERVICE=1 /usr/local/bin/paqctl stop
+    eend $?
+}'
+        else
+            _body="command=\"${_exec_start%% *}\"
+command_args=\"${_exec_start#* }\"
+command_background=true
+directory=\"${_working_dir}\"
+pidfile=\"/run/paqctl.pid\"
+output_log=\"/var/log/paqctl.log\"
+error_log=\"/var/log/paqctl.log\"
+
+start_pre() {
+    /usr/local/bin/paqctl _apply-firewall
+}
+
+stop_post() {
+    /usr/local/bin/paqctl _remove-firewall
+}"
+        fi
+        cat > /etc/init.d/paqctl << EOF
+#!${_openrc_run}
+
+name="paqctl"
+description="${_svc_desc}"
+
+depend() {
+    need net
+    after firewall
+}
+
+${_body}
+EOF
+        chmod +x /etc/init.d/paqctl || { log_error "Failed to make init script executable"; return 1; }
+        [ "$_was_disabled" = true ] || rc-update add paqctl default &>/dev/null || true
+        log_success "OpenRC service created"
+
+    elif [ -d /etc/init.d ]; then
+        local _start _stop
+        if _both_installed; then
+            _start='PAQCTL_IN_SERVICE=1 /usr/local/bin/paqctl start || exit 1'
+            _stop='PAQCTL_IN_SERVICE=1 /usr/local/bin/paqctl stop'
+        else
+            _start="/usr/local/bin/paqctl _apply-firewall
+        cd \"${_working_dir}\" || exit 1
+        nohup ${_exec_start} >> /var/log/paqctl.log 2>&1 < /dev/null &
+        _pid=\$!
+        sleep 1
+        if kill -0 \"\$_pid\" 2>/dev/null; then
+            echo \$_pid > /run/paqctl.pid
+        else
+            echo \"Failed to start ${BACKEND}\"
+            /usr/local/bin/paqctl _remove-firewall
+            exit 1
+        fi"
+            _stop='if [ -f /run/paqctl.pid ]; then
+            _pid=$(cat /run/paqctl.pid)
+            if grep -q paqctl "/proc/$_pid/cmdline" 2>/dev/null || grep -q "'"$INSTALL_DIR"'" "/proc/$_pid/cmdline" 2>/dev/null; then
+                kill "$_pid" 2>/dev/null
+                _count=0
+                while kill -0 "$_pid" 2>/dev/null && [ $_count -lt 10 ]; do
+                    sleep 1
+                    _count=$((_count + 1))
+                done
+                kill -0 "$_pid" 2>/dev/null && kill -9 "$_pid" 2>/dev/null
+            fi
+            rm -f /run/paqctl.pid
+        fi
+        /usr/local/bin/paqctl _remove-firewall'
+        fi
+        cat > /etc/init.d/paqctl << SYSV
+#!/bin/bash
+### BEGIN INIT INFO
+# Provides:          paqctl
+# Required-Start:    \$remote_fs \$network \$syslog
+# Required-Stop:     \$remote_fs \$network \$syslog
+# Default-Start:     2 3 4 5
+# Default-Stop:      0 1 6
+# Short-Description: ${_svc_desc}
+### END INIT INFO
+
+case "\$1" in
+    start)
+        ${_start}
+        ;;
+    stop)
+        ${_stop}
+        ;;
+    restart)
+        "\$0" stop
+        sleep 1
+        "\$0" start
+        ;;
+    status)
+        /usr/local/bin/paqctl status
+        ;;
+    *)
+        echo "Usage: \$0 {start|stop|restart|status}"
+        exit 1
+        ;;
+esac
+SYSV
+        chmod +x /etc/init.d/paqctl || { log_error "Failed to make init script executable"; return 1; }
+        if command -v update-rc.d &>/dev/null; then
+            update-rc.d paqctl defaults &>/dev/null || true
+        elif command -v chkconfig &>/dev/null; then
+            chkconfig paqctl on 2>/dev/null || true
+        fi
+        log_success "SysVinit service created"
+
+    else
+        log_warn "Could not set up auto-start. You can start manually with: sudo paqctl start"
+    fi
+}
+
+_setup_logrotate() {
+    command -v logrotate &>/dev/null || return 0
+    # copytruncate: the backends keep their log file open
+    cat > /etc/logrotate.d/paqctl << 'LOGROTATE'
+/var/log/paqctl.log
+/var/log/paqet-backend.log
+/var/log/gfk-backend.log
+/var/log/xray.log
+{
+    daily
+    rotate 7
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+}
+LOGROTATE
+    log_success "Log rotation configured (7 days, compressed)"
+}
+
+# Bring generated files of an existing installation up to date after an update
+_refresh_components() {
+    [ -f "$INSTALL_DIR/settings.conf" ] || return 0
+    save_settings
+    if _gfk_installed && [ "$ROLE" = "client" ]; then create_gfk_client_wrapper; fi
+    # Forwarding configs of older versions have no protocol, and paqet refuses to start with them
+    if [ "$BACKEND" = "paqet" ] && [ "$ROLE" = "client" ] && [ "${ROUTING_MODE:-}" = "forward" ] && \
+       [ -f "$INSTALL_DIR/config.yaml" ] && ! grep -q '^    protocol:' "$INSTALL_DIR/config.yaml"; then
+        generate_paqet_yaml "$INSTALL_DIR/config.yaml"
+    fi
+    # Older turbo versions used fq, which breaks tunnel downloads
+    [ -f /etc/sysctl.d/99-paqctl-turbo.conf ] && sed -i 's/^net.core.default_qdisc = fq$/net.core.default_qdisc = fq_codel/' /etc/sysctl.d/99-paqctl-turbo.conf
+    _fix_send_queue
+    if [ -f /etc/systemd/system/paqctl.service ] || [ -f /etc/init.d/paqctl ]; then _setup_service; fi
+    [ -f /etc/logrotate.d/paqctl ] && _setup_logrotate
+    if [ -f /etc/systemd/system/paqctl-watchdog.timer ] || [ -f /etc/cron.d/paqctl-watchdog ]; then
+        manage_watchdog enable
+    fi
+    if [ -f "$INSTALL_DIR/paqctl-telegram.sh" ]; then
+        telegram_generate_notify_script
+        if _use_systemd && systemctl is-active paqctl-telegram.service &>/dev/null; then
+            setup_telegram_service
+        fi
+    fi
+    # 'paqctl update' has already updated these
+    if [ -z "${PAQCTL_BACKENDS_DONE:-}" ] && _gfk_installed && [ -x "$INSTALL_DIR/venv/bin/python" ]; then
+        update_gfk || return 1
+    fi
+    return 0
+}
+
 show_logs() {
     echo ""
-    log_info "Showing paqet logs (Ctrl+C to return to menu)..."
+    log_info "Showing ${BACKEND} logs (Ctrl+C to return to menu)..."
     echo ""
 
-    # Trap Ctrl+C to return to menu instead of exiting
-    trap 'echo ""; log_info "Returning to menu..."; return 0' INT
+    # Ctrl+C ends the log view, not the menu
+    trap 'trap - INT; echo ""; return 0' INT
 
-    if command -v journalctl &>/dev/null && [ -d /run/systemd/system ]; then
+    if _both_installed; then
+        # Both backends write to their own file
+        tail -f -n 50 /var/log/paqet-backend.log /var/log/gfk-backend.log 2>/dev/null
+    elif command -v journalctl &>/dev/null && [ -d /run/systemd/system ]; then
         journalctl -u paqctl.service -f --no-pager -n 50
     elif [ -f /var/log/paqctl.log ]; then
         tail -f -n 50 /var/log/paqctl.log
     else
-        log_warn "No logs found. Is paqet running?"
+        log_warn "No logs found. Is ${BACKEND} running?"
     fi
 
-    # Restore default trap
     trap - INT
 }
 
@@ -4446,187 +2434,167 @@ show_logs() {
 # Health Check
 #═══════════════════════════════════════════════════════════════════════
 
+_check_ok()   { echo -e "  ${GREEN}✓${NC} $1"; }
+
+_check_note() { echo -e "  ${YELLOW}!${NC} $1"; }
+
+_check_bad()  { echo -e "  ${RED}✗${NC} $1"; issues=$((issues + 1)); }
+
+_port_listening() { ss -tln 2>/dev/null | grep -q ":$1 "; }
+
+# Load a page through the local SOCKS5 port
+_tunnel_works() {
+    local _url
+    for _url in https://api.ipify.org https://www.google.com/generate_204 https://cloudflare.com/cdn-cgi/trace; do
+        curl -fs -o /dev/null --max-time 15 --socks5-hostname "127.0.0.1:$1" "$_url" 2>/dev/null && return 0
+    done
+    return 1
+}
+
+_health_tunnel() {
+    echo -e "  ${DIM}Loading a page through the tunnel...${NC}"
+    if _tunnel_works "$1"; then
+        _check_ok "Tunnel works: a page was loaded through 127.0.0.1:$1"
+        return 0
+    fi
+    _check_bad "No page could be loaded through the tunnel"
+    if [ "$BACKEND" = "gfw-knocker" ]; then
+        echo -e "      ${DIM}- Is the server running, with the same auth code, ports and mappings?${NC}"
+        echo -e "      ${DIM}- Is VIO port ${GFK_VIO_PORT:-45000} (TCP) open in the provider's firewall?${NC}"
+        echo -e "      ${DIM}- If the port leads to your own panel (vless, vmess), this test does not apply: test with the panel's client${NC}"
+    else
+        echo -e "      ${DIM}- The server and this client must run the same paqet version (here: $(_installed_paqet_version))${NC}"
+        echo -e "      ${DIM}- The key must match the server exactly${NC}"
+        echo -e "      ${DIM}- The port must be open in the server provider's firewall${NC}"
+        echo -e "      ${DIM}- If only large pages fail: on the SERVER run 'sudo paqctl tune' and select Standard (MTU 1200)${NC}"
+    fi
+    return 1
+}
+
 health_check() {
     echo ""
     echo -e "${CYAN}═══════════════════════════════════════════════════════════════${NC}"
-    echo -e "${BOLD}  HEALTH CHECK${NC}"
+    echo -e "${BOLD}  HEALTH CHECK (${BACKEND})${NC}"
     echo -e "${CYAN}═══════════════════════════════════════════════════════════════${NC}"
     echo ""
 
-    local issues=0
+    local issues=0 _up=false _p
+    _backend_running "$BACKEND" && _up=true
 
     if [ "$BACKEND" = "gfw-knocker" ]; then
-        # 1. Python scripts exist
         if [ -f "$GFK_DIR/mainserver.py" ] && [ -f "$GFK_DIR/mainclient.py" ]; then
-            echo -e "  ${GREEN}✓${NC} GFW-knocker scripts found"
+            _check_ok "GFW-knocker scripts found"
         else
-            echo -e "  ${RED}✗${NC} GFW-knocker scripts missing from $GFK_DIR"
-            issues=$((issues + 1))
+            _check_bad "GFW-knocker scripts missing from $GFK_DIR"
         fi
-
-        # 2. Python + deps (check venv)
         if [ -x "$INSTALL_DIR/venv/bin/python" ] && "$INSTALL_DIR/venv/bin/python" -c "import scapy; import aioquic" 2>/dev/null; then
-            echo -e "  ${GREEN}✓${NC} Python dependencies OK (scapy, aioquic)"
+            _check_ok "Python dependencies OK (scapy, aioquic)"
         else
-            echo -e "  ${RED}✗${NC} Python dependencies missing (venv not setup)"
-            issues=$((issues + 1))
+            _check_bad "Python dependencies missing (venv not setup)"
         fi
-
-        # 3. Config
         if [ -f "$GFK_DIR/parameters.py" ]; then
-            echo -e "  ${GREEN}✓${NC} GFK configuration found"
+            _check_ok "GFK configuration found"
         else
-            echo -e "  ${RED}✗${NC} GFK configuration missing"
-            issues=$((issues + 1))
+            _check_bad "GFK configuration missing"
         fi
-
-        # 4. Certificates
-        if [ -f "$GFK_DIR/cert.pem" ] && [ -f "$GFK_DIR/key.pem" ]; then
-            echo -e "  ${GREEN}✓${NC} QUIC certificates found"
-        else
-            echo -e "  ${RED}✗${NC} QUIC certificates missing"
-            issues=$((issues + 1))
-        fi
-
-        # 5. Service running
-        if is_running; then
-            echo -e "  ${GREEN}✓${NC} GFW-knocker is running"
-        else
-            echo -e "  ${RED}✗${NC} GFW-knocker is not running"
-            issues=$((issues + 1))
-        fi
-
-        # 6. Firewall (server)
         if [ "$ROLE" = "server" ]; then
-            # Check both tagged and untagged rules (tagged added by _apply_firewall, untagged by install wizard)
-            local _vio_port="${GFK_VIO_PORT:-45000}"
-            if iptables -C INPUT -p tcp --dport "$_vio_port" -m comment --comment "paqctl" -j DROP 2>/dev/null || \
-               iptables -C INPUT -p tcp --dport "$_vio_port" -j DROP 2>/dev/null; then
-                echo -e "  ${GREEN}✓${NC} VIO port ${_vio_port} INPUT blocked"
+            if [ -f "$GFK_DIR/cert.pem" ] && [ -f "$GFK_DIR/key.pem" ]; then
+                _check_ok "QUIC certificates found"
             else
-                echo -e "  ${RED}✗${NC} VIO port ${_vio_port} INPUT NOT blocked"
-                issues=$((issues + 1))
-            fi
-            # Check RST DROP rule (prevents kernel from sending RST packets)
-            if iptables -C OUTPUT -p tcp --sport "$_vio_port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null || \
-               iptables -C OUTPUT -p tcp --sport "$_vio_port" --tcp-flags RST RST -j DROP 2>/dev/null; then
-                echo -e "  ${GREEN}✓${NC} VIO port ${_vio_port} RST DROP in place"
-            else
-                echo -e "  ${RED}✗${NC} VIO port ${_vio_port} RST DROP missing"
-                issues=$((issues + 1))
-            fi
-        fi
-
-        # 7. SOCKS5 port (client)
-        if [ "$ROLE" = "client" ]; then
-            local _socks_vio
-            if [ -n "${GFK_SOCKS_VIO_PORT:-}" ]; then
-                _socks_vio="$GFK_SOCKS_VIO_PORT"
-            else
-                _socks_vio=$(echo "${GFK_PORT_MAPPINGS:-14000:443}" | cut -d, -f1 | cut -d: -f1)
-            fi
-            if is_running && ss -tlnp 2>/dev/null | grep -q ":${_socks_vio} "; then
-                echo -e "  ${GREEN}✓${NC} SOCKS5 port ${_socks_vio} is listening"
-            elif is_running; then
-                echo -e "  ${RED}✗${NC} SOCKS5 port ${_socks_vio} not listening"
-                issues=$((issues + 1))
+                _check_bad "QUIC certificates missing"
             fi
         fi
     else
-        # 1. Binary exists
-        if [ -x "$INSTALL_DIR/bin/paqet" ]; then
-            echo -e "  ${GREEN}✓${NC} paqet binary found"
+        if [ -x "$INSTALL_DIR/bin/paqet" ] && [ "$(_installed_paqet_version)" != "unknown" ]; then
+            _check_ok "paqet binary works ($(_installed_paqet_version))"
+        elif [ -x "$INSTALL_DIR/bin/paqet" ]; then
+            _check_bad "paqet binary does not start (is libpcap installed?)"
         else
-            echo -e "  ${RED}✗${NC} paqet binary not found at $INSTALL_DIR/bin/paqet"
-            issues=$((issues + 1))
+            _check_bad "paqet binary not found at $INSTALL_DIR/bin/paqet"
         fi
-
-        # 2. Config exists
         if [ -f "$INSTALL_DIR/config.yaml" ]; then
-            echo -e "  ${GREEN}✓${NC} Configuration file found"
+            _check_ok "Configuration file found"
         else
-            echo -e "  ${RED}✗${NC} Configuration file missing"
-            issues=$((issues + 1))
-        fi
-
-        # 3. Service running
-        if is_running; then
-            echo -e "  ${GREEN}✓${NC} paqet is running"
-        else
-            echo -e "  ${RED}✗${NC} paqet is not running"
-            issues=$((issues + 1))
-        fi
-
-        # 4. libpcap
-        if ldconfig -p 2>/dev/null | grep -q libpcap; then
-            echo -e "  ${GREEN}✓${NC} libpcap is available"
-        else
-            echo -e "  ${YELLOW}!${NC} libpcap not found in ldconfig (may still work)"
-        fi
-
-        # 5. iptables (server only)
-        if [ "$ROLE" = "server" ]; then
-            if iptables -t raw -C PREROUTING -p tcp --dport "$LISTEN_PORT" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null; then
-                echo -e "  ${GREEN}✓${NC} iptables NOTRACK rules in place (port $LISTEN_PORT)"
-            else
-                echo -e "  ${RED}✗${NC} iptables NOTRACK rules missing for port $LISTEN_PORT"
-                issues=$((issues + 1))
-            fi
-
-            if iptables -t mangle -C OUTPUT -p tcp --sport "$LISTEN_PORT" -m comment --comment "paqctl" --tcp-flags RST RST -j DROP 2>/dev/null; then
-                echo -e "  ${GREEN}✓${NC} iptables RST DROP rule in place"
-            else
-                echo -e "  ${RED}✗${NC} iptables RST DROP rule missing"
-                issues=$((issues + 1))
-            fi
-        fi
-
-        # 6. Port listening (server) or connectivity (client)
-        if [ "$ROLE" = "server" ] && is_running; then
-            if ss -tlnp 2>/dev/null | grep -q ":${LISTEN_PORT}"; then
-                echo -e "  ${GREEN}✓${NC} Port $LISTEN_PORT is listening"
-            else
-                echo -e "  ${YELLOW}!${NC} Port $LISTEN_PORT not shown in ss (paqet uses raw sockets)"
-            fi
-        fi
-
-        if [ "$ROLE" = "client" ] && is_running; then
-            if ss -tlnp 2>/dev/null | grep -q ":${SOCKS_PORT}"; then
-                echo -e "  ${GREEN}✓${NC} SOCKS5 port $SOCKS_PORT is listening"
-            else
-                echo -e "  ${RED}✗${NC} SOCKS5 port $SOCKS_PORT is not listening"
-                issues=$((issues + 1))
-            fi
-        fi
-
-        # 7. Paqet ping test
-        if is_running && [ -x "$INSTALL_DIR/bin/paqet" ]; then
-            echo -e "  ${DIM}Running paqet ping test...${NC}"
-            local ping_result
-            ping_result=$(timeout 10 "$INSTALL_DIR/bin/paqet" ping -c "$INSTALL_DIR/config.yaml" 2>&1 || true)
-            if echo "$ping_result" | grep -qi "success\|pong\|ok\|alive\|rtt"; then
-                echo -e "  ${GREEN}✓${NC} Paqet ping: OK"
-            elif [ -n "$ping_result" ]; then
-                echo -e "  ${YELLOW}!${NC} Paqet ping: $(echo "$ping_result" | head -1)"
-            else
-                echo -e "  ${YELLOW}!${NC} Paqet ping: no response (may not be supported)"
-            fi
+            _check_bad "Configuration file missing"
         fi
     fi
 
-    # 8. Network connectivity
-    if curl -s --max-time 5 https://api.github.com &>/dev/null; then
-        echo -e "  ${GREEN}✓${NC} Internet connectivity: OK"
+    if [ "$_up" = true ]; then
+        _check_ok "${BACKEND} is running"
     else
-        echo -e "  ${YELLOW}!${NC} Cannot reach GitHub API (may be firewall/network)"
+        _check_bad "${BACKEND} is not running"
     fi
 
-    # 9. Systemd service
-    if command -v systemctl &>/dev/null && [ -d /run/systemd/system ]; then
-        if systemctl is-enabled paqctl.service &>/dev/null; then
-            echo -e "  ${GREEN}✓${NC} Auto-start on boot: enabled"
+    if [ -n "$(_firewall_rules)" ]; then
+        if _firewall_ok; then
+            _check_ok "Firewall rules in place"
+        elif [ "$_up" = true ]; then
+            _check_bad "Firewall rules missing (fix: sudo paqctl restart)"
         else
-            echo -e "  ${YELLOW}!${NC} Auto-start on boot: disabled"
+            _check_note "Firewall rules are not active while the service is stopped"
+        fi
+    fi
+
+    for _p in $(_tunnel_ifaces); do
+        _send_queue_ok "$_p" || _check_bad "The send queue of $_p (fq) is too short, so downloads can break off (fix: sudo paqctl restart)"
+    done
+
+    if [ "$_up" = true ]; then
+        if [ "$BACKEND" = "gfw-knocker" ] && [ "$ROLE" = "server" ]; then
+            for _p in ${GFK_PORT_MAPPINGS//,/ }; do
+                if _port_listening "${_p##*:}"; then
+                    _check_ok "Target port ${_p##*:} is listening"
+                else
+                    _check_bad "Nothing listens on target port ${_p##*:} (mapping $_p). Is Xray or your panel running?"
+                fi
+            done
+        elif [ "$BACKEND" = "gfw-knocker" ]; then
+            _p=$(_gfk_socks_port)
+            # The port opens when the client is connected, which can take some seconds after a start
+            for _ in {1..15}; do _port_listening "$_p" && break; sleep 1; done
+            if _port_listening "$_p"; then
+                _check_ok "Local port $_p is listening"
+                # With a panel, another mapping can be the SOCKS5 one
+                local _m
+                for _m in ${GFK_PORT_MAPPINGS//,/ }; do
+                    [ "${_m%%:*}" != "$_p" ] && curl -s -o /dev/null --max-time 10 --socks5-hostname "127.0.0.1:${_m%%:*}" https://api.ipify.org && { _p="${_m%%:*}"; break; }
+                done
+                _health_tunnel "$_p"
+            else
+                _check_bad "Local port $_p is not listening: no connection to the server yet"
+            fi
+        elif [ "$ROLE" = "client" ] && [ "${ROUTING_MODE:-socks5}" = "forward" ]; then
+            if _port_listening "${FORWARD_PORT:-14000}"; then
+                _check_ok "Forward port ${FORWARD_PORT:-14000} is listening (target: ${FORWARD_TARGET})"
+            else
+                _check_bad "Forward port ${FORWARD_PORT:-14000} is not listening"
+            fi
+        elif [ "$ROLE" = "client" ]; then
+            if _port_listening "$SOCKS_PORT"; then
+                _check_ok "SOCKS5 port $SOCKS_PORT is listening"
+                _health_tunnel "$SOCKS_PORT"
+            else
+                _check_bad "SOCKS5 port $SOCKS_PORT is not listening"
+            fi
+        fi
+    fi
+    if [ "$BACKEND" = "paqet" ] && [ "${KCP_MTU:-1200}" -gt 1200 ] 2>/dev/null; then
+        _check_note "MTU is ${KCP_MTU}. If pages stop halfway, select the Standard profile (MTU 1200): sudo paqctl tune"
+    fi
+
+    # Internet access without the tunnel
+    if curl -s -o /dev/null --max-time 5 https://api.ipify.org || curl -s -o /dev/null --max-time 5 https://www.google.com/generate_204; then
+        _check_ok "Internet connectivity: OK"
+    else
+        _check_note "Test sites cannot be reached without the tunnel (normal on a restricted network)"
+    fi
+
+    # Service
+    if _use_systemd; then
+        if systemctl is-enabled paqctl.service &>/dev/null; then
+            _check_ok "Auto-start on boot: enabled"
+        else
+            _check_note "Auto-start on boot: disabled"
         fi
     fi
 
@@ -4637,6 +2605,7 @@ health_check() {
         echo -e "  ${RED}${BOLD}$issues issue(s) found${NC}"
     fi
     echo ""
+    [ "$issues" -eq 0 ]
 }
 
 #═══════════════════════════════════════════════════════════════════════
@@ -4651,298 +2620,151 @@ update_gfk() {
     echo ""
 
     log_info "Downloading latest GFW-knocker scripts..."
-    local tmp_dir
-    tmp_dir=$(mktemp -d)
-    local server_files="mainserver.py quic_server.py vio_server.py"
-    local client_files="mainclient.py quic_client.py vio_client.py"
-    local f changed=false
-    # Download server scripts
-    for f in $server_files; do
-        if ! curl -sL "$GFK_RAW_URL/server/$f" -o "$tmp_dir/$f"; then
-            log_error "Failed to download $f"
-            rm -rf "$tmp_dir"
-            return 1
-        fi
-        if ! diff -q "$tmp_dir/$f" "$GFK_DIR/$f" &>/dev/null; then
-            changed=true
-        fi
-    done
-    # Download client scripts
-    for f in $client_files; do
-        if ! curl -sL "$GFK_RAW_URL/client/$f" -o "$tmp_dir/$f"; then
-            log_error "Failed to download $f"
-            rm -rf "$tmp_dir"
-            return 1
-        fi
-        if ! diff -q "$tmp_dir/$f" "$GFK_DIR/$f" &>/dev/null; then
-            changed=true
-        fi
+    local tmp_dir f changed=false
+    tmp_dir=$(_fetch_gfk_scripts) || return 1
+    for f in "$tmp_dir"/*.py; do
+        diff -q "$f" "$GFK_DIR/$(basename "$f")" &>/dev/null || changed=true
     done
 
+    local was_running=false
+    is_gfk_running && was_running=true
     if [ "$changed" = true ]; then
-        local was_running=false
-        is_running && was_running=true
-        [ "$was_running" = true ] && stop_paqet
-
         # Backup old scripts
         mkdir -p "$BACKUP_DIR"
-        local all_files="$server_files $client_files"
-        for f in $all_files; do
-            [ -f "$GFK_DIR/$f" ] && cp "$GFK_DIR/$f" "$BACKUP_DIR/${f}.$(date +%Y%m%d%H%M%S)" 2>/dev/null || true
+        for f in "$tmp_dir"/*.py; do
+            cp "$GFK_DIR/$(basename "$f")" "$BACKUP_DIR/$(basename "$f").$(date +%Y%m%d%H%M%S)" 2>/dev/null || true
         done
-
-        for f in $all_files; do
-            cp "$tmp_dir/$f" "$GFK_DIR/$f"
-        done
+        cp "$tmp_dir"/*.py "$GFK_DIR/" || { log_error "Failed to install the new scripts"; rm -rf "$tmp_dir"; return 1; }
         chmod 600 "$GFK_DIR"/*.py
-        # Patch mainserver.py to use venv python for subprocesses
-        [ -f "$GFK_DIR/mainserver.py" ] && sed -i "s|'python3'|'$INSTALL_DIR/venv/bin/python'|g" "$GFK_DIR/mainserver.py"
         log_success "GFW-knocker scripts updated"
-
-        # Also upgrade Python deps in venv
-        "$INSTALL_DIR/venv/bin/pip" install --quiet --upgrade scapy aioquic 2>/dev/null || true
-
-        [ "$was_running" = true ] && start_paqet
     else
         log_success "GFW-knocker scripts are already up to date"
-        "$INSTALL_DIR/venv/bin/pip" install --quiet --upgrade scapy aioquic 2>/dev/null || true
     fi
     rm -rf "$tmp_dir"
+    "$INSTALL_DIR/venv/bin/python" -m pip install --quiet --upgrade scapy aioquic 2>/dev/null || true
 
     # Regenerate client wrapper (removes legacy microsocks startup)
-    if [ "$ROLE" = "client" ]; then
-        create_gfk_client_wrapper
-        pkill -f "${INSTALL_DIR}/bin/microsocks" 2>/dev/null || true
-    fi
-
-    # Also check for management script updates
-    update_management_script
+    [ "$ROLE" = "client" ] && create_gfk_client_wrapper
+    [ "$was_running" = true ] && [ "$changed" = true ] && _restart_backend gfw-knocker
     echo ""
 }
 
-update_paqet() {
-    if [ "$BACKEND" = "gfw-knocker" ]; then
-        update_gfk
-        return
+# Restart one backend without touching the other one
+_restart_backend() {
+    if ! _both_installed; then
+        restart_paqet
+    elif [ "$1" = "gfw-knocker" ]; then
+        stop_gfk_backend; start_gfk_backend
+    else
+        stop_paqet_backend; start_paqet_backend
     fi
+}
 
+_backend_running() {
+    if [ "$1" = "gfw-knocker" ]; then is_gfk_running; else is_paqet_running; fi
+}
+
+update_paqet() {
+    # First this script, because the new one knows which paqet version was tested
+    update_management_script
+    # Then continue with the new script
+    "$INSTALL_DIR/paqctl" _update-backends
+    local _rc=$?
+    _load_settings
+    return $_rc
+}
+
+_update_backends() {
+    local _rc=0
+    if _gfk_installed && [ -x "$INSTALL_DIR/venv/bin/python" ]; then update_gfk || _rc=1; fi
+    if _paqet_installed; then _update_paqet_binary || _rc=1; fi
+    return $_rc
+}
+
+_installed_paqet_version() {
+    local _v
+    _v=$("$INSTALL_DIR/bin/paqet" version 2>/dev/null | awk '/^Version:/{print $2; exit}')
+    printf '%s' "${_v:-unknown}"
+}
+
+_update_paqet_binary() {
     echo ""
     echo -e "${CYAN}═══════════════════════════════════════════════════════════════${NC}"
     echo -e "${BOLD}  UPDATE PAQET${NC}"
     echo -e "${CYAN}═══════════════════════════════════════════════════════════════${NC}"
     echo ""
 
-    log_info "Querying GitHub for latest release..."
+    local current target="$PAQET_VERSION_PINNED"
+    current=$(_installed_paqet_version)
 
-    # Get latest version from GitHub with retry
-    local response
-    response=$(_curl_with_retry "$PAQET_API_URL" 3)
-    if [ -z "$response" ]; then
-        log_error "Failed to query GitHub API after retries. Check your internet connection."
-        return 1
-    fi
-
-    local latest_tag
-    latest_tag=$(echo "$response" | grep -o '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | grep -o '"[^"]*"$' | tr -d '"')
-    if [ -z "$latest_tag" ] || ! _validate_version_tag "$latest_tag"; then
-        log_error "Could not determine valid version from GitHub"
-        return 1
-    fi
-
-    # Extract release date
-    local release_date
-    release_date=$(echo "$response" | grep -o '"published_at"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | grep -o '"[^"]*"$' | tr -d '"' | cut -dT -f1)
-
-    # Extract release notes (body field)
-    local release_notes=""
-    if command -v python3 &>/dev/null; then
-        release_notes=$(python3 -c "
-import json,sys
-try:
-    d=json.loads(sys.stdin.read())
-    body=d.get('body','')
-    if body:
-        # Truncate to first 500 chars, strip markdown
-        body=body[:500].replace('**','').replace('##','').replace('# ','')
-        print(body)
-except: pass
-" <<< "$response" 2>/dev/null)
-    fi
-
-    local current="${PAQET_VERSION:-unknown}"
-    local bin_ver
-    bin_ver=$("$INSTALL_DIR/bin/paqet" version 2>/dev/null || echo "unknown")
-
-    echo ""
-    echo -e "  ${DIM}── Version Info ──${NC}"
     echo -e "  Installed version:  ${BOLD}${current}${NC}"
-    echo -e "  Binary reports:     ${BOLD}${bin_ver}${NC}"
-    echo -e "  Latest release:     ${BOLD}${latest_tag}${NC}"
-    [ -n "$release_date" ] && echo -e "  Release date:       ${release_date}"
+    echo -e "  Tested version:     ${BOLD}${target}${NC}"
+    echo -e "  ${DIM}Release notes: https://github.com/${PAQET_REPO}/releases/tag/${target}${NC}"
 
-    if [ "$current" = "$latest_tag" ]; then
+    if [ "$current" = "$target" ]; then
         echo ""
-        log_success "You are already on the latest version!"
+        log_success "paqet is up to date"
         echo ""
+        _has_tty || return 0
         echo -e "  ${DIM}Options:${NC}"
         echo "  1. Force reinstall current version"
         echo "  2. Rollback to previous version"
-        echo "  3. Update management script only"
         echo "  b. Back"
         echo ""
+        local up_choice
         read -p "  Choice: " up_choice < /dev/tty || true
         case "$up_choice" in
-            1)
-                read -p "  Force reinstall ${current}? [y/N]: " _fc < /dev/tty || true
-                [[ "$_fc" =~ ^[Yy]$ ]] || { log_info "Cancelled"; return 0; }
-                ;;
-            2) rollback_paqet; return ;;
-            3) update_management_script; return ;;
-            [bB]) return 0 ;;
-            *) return 0 ;;
+            1) _download_and_install_binary "$target" ;;
+            2) rollback_paqet ;;
         esac
-    fi
-
-    # Show release notes if available
-    if [ -n "$release_notes" ]; then
-        echo ""
-        echo -e "  ${DIM}── Release Notes ──${NC}"
-        echo "$release_notes" | while IFS= read -r line; do
-            echo -e "  ${DIM}${line}${NC}"
-        done
-        echo ""
+        return
     fi
 
     echo ""
-    echo -e "${YELLOW}╔════════════════════════════════════════════════════════════════╗${NC}"
-    echo -e "${YELLOW}║  ${BOLD}⚠ WARNING: Updating may cause compatibility issues!${NC}${YELLOW}            ║${NC}"
-    echo -e "${YELLOW}╠════════════════════════════════════════════════════════════════╣${NC}"
-    echo -e "${YELLOW}║${NC}  paqctl was tested with: ${BOLD}${PAQET_VERSION_PINNED}${NC}"
-    echo -e "${YELLOW}║${NC}  Newer versions may have breaking changes or bugs."
-    echo -e "${YELLOW}║${NC}  You can rollback with: ${BOLD}sudo paqctl rollback${NC}"
-    echo -e "${YELLOW}╚════════════════════════════════════════════════════════════════╝${NC}"
+    echo -e "  ${YELLOW}${BOLD}⚠ Update the server and ALL clients together.${NC}"
+    echo -e "  ${YELLOW}Different paqet versions cannot talk to each other.${NC}"
+    echo -e "  You can go back with: ${BOLD}sudo paqctl rollback${NC}"
     echo ""
-    read -p "  Update to ${latest_tag}? [y/N]: " confirm < /dev/tty || true
+    local confirm=""
+    read -p "  Update to ${target}? [y/N]: " confirm < /dev/tty || true
     if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
-        log_info "Update cancelled"
+        log_info "paqet update cancelled"
         return 0
     fi
-
-    # Download new binary
-    _download_and_install_binary "$latest_tag" || return 1
-
-    # Check for management script update
-    update_management_script
+    _download_and_install_binary "$target"
 }
 
 _download_and_install_binary() {
-    local target_tag="$1"
-    local arch
-    arch=$(uname -m)
-    case "$arch" in
-        x86_64|amd64) arch="amd64" ;;
-        aarch64|arm64) arch="arm64" ;;
-        *) log_error "Unsupported architecture: $arch"; return 1 ;;
-    esac
-
-    local filename="paqet-linux-${arch}-${target_tag}.tar.gz"
-    local url="https://github.com/${PAQET_REPO}/releases/download/${target_tag}/${filename}"
-    local tmp_file
-    tmp_file=$(mktemp "/tmp/paqet-update-XXXXXXXX.tar.gz")
-
-    log_info "Downloading ${filename}..."
-    if ! curl -sL --max-time 120 --fail -o "$tmp_file" "$url"; then
-        log_error "Download failed: $url"
-        rm -f "$tmp_file"
-        return 1
-    fi
-
-    # Validate
-    local fsize
-    fsize=$(stat -c%s "$tmp_file" 2>/dev/null || stat -f%z "$tmp_file" 2>/dev/null || wc -c < "$tmp_file" 2>/dev/null || echo 0)
-    if [ "$fsize" -lt 1000 ]; then
-        log_error "Downloaded file too small ($fsize bytes). Aborting."
-        rm -f "$tmp_file"
-        return 1
-    fi
-
-    # Extract
-    local tmp_extract
-    tmp_extract=$(mktemp -d "/tmp/paqet-update-extract-XXXXXXXX")
-    if ! tar -xzf "$tmp_file" -C "$tmp_extract" 2>/dev/null; then
-        log_error "Failed to extract archive"
-        rm -f "$tmp_file"
-        rm -rf "$tmp_extract"
-        return 1
-    fi
-
-    local binary_name="paqet_linux_${arch}"
-    local found_binary
-    found_binary=$(find "$tmp_extract" -name "$binary_name" -type f 2>/dev/null | head -1)
-    [ -z "$found_binary" ] && found_binary=$(find "$tmp_extract" -name "paqet*" -type f -executable 2>/dev/null | head -1)
-    [ -z "$found_binary" ] && found_binary=$(find "$tmp_extract" -name "paqet*" -type f 2>/dev/null | head -1)
-
-    if [ -z "$found_binary" ]; then
-        log_error "Could not find paqet binary in archive"
-        rm -f "$tmp_file"
-        rm -rf "$tmp_extract"
-        return 1
-    fi
-
-    # Stop service, replace, start
-    local was_running=false
-    if is_running; then
-        was_running=true
-        stop_paqet
-    fi
+    local target_tag="$1" old_ver backup="" was_running=false
+    is_paqet_running && was_running=true
 
     # Backup old binary with version tag for rollback
-    if ! mkdir -p "$BACKUP_DIR"; then
-        log_warn "Failed to create backup directory"
+    if [ -f "$INSTALL_DIR/bin/paqet" ]; then
+        mkdir -p "$BACKUP_DIR" || { log_error "Failed to create backup directory"; return 1; }
+        old_ver=$(_installed_paqet_version)
+        backup="$BACKUP_DIR/paqet.${old_ver}.$(date +%Y%m%d%H%M%S)"
+        cp -p "$INSTALL_DIR/bin/paqet" "$backup" || { log_error "Failed to back up the current binary"; return 1; }
     fi
-    local old_ver="${PAQET_VERSION:-unknown}"
-    cp "$INSTALL_DIR/bin/paqet" "$BACKUP_DIR/paqet.${old_ver}.$(date +%Y%m%d%H%M%S)" 2>/dev/null || true
 
-    if ! cp "$found_binary" "$INSTALL_DIR/bin/paqet"; then
-        log_error "Failed to copy new binary"
-        rm -f "$tmp_file"
-        rm -rf "$tmp_extract"
-        # Restore from backup
-        local latest_backup
-        latest_backup=$(ls -t "$BACKUP_DIR"/paqet.* 2>/dev/null | head -1)
-        [ -n "$latest_backup" ] && cp "$latest_backup" "$INSTALL_DIR/bin/paqet" && chmod +x "$INSTALL_DIR/bin/paqet"
-        [ "$was_running" = true ] && start_paqet
-        return 1
-    fi
-    chmod +x "$INSTALL_DIR/bin/paqet"
-
-    rm -f "$tmp_file"
-    rm -rf "$tmp_extract"
-
-    # Verify the new binary works
-    if ! "$INSTALL_DIR/bin/paqet" version &>/dev/null; then
-        log_warn "New binary failed verification. Restoring backup..."
-        local latest_backup
-        latest_backup=$(ls -t "$BACKUP_DIR"/paqet.* 2>/dev/null | head -1)
-        if [ -n "$latest_backup" ]; then
-            cp "$latest_backup" "$INSTALL_DIR/bin/paqet"
-            chmod +x "$INSTALL_DIR/bin/paqet"
-            log_error "Update failed — previous version restored"
-            return 1
+    if ! download_paqet "$target_tag" || [ "$(_installed_paqet_version)" = "unknown" ]; then
+        log_error "Update failed"
+        if [ -n "$backup" ]; then
+            if cmp -s "$backup" "$INSTALL_DIR/bin/paqet"; then
+                rm -f "$backup"
+            else
+                rm -f "$INSTALL_DIR/bin/paqet"
+                cp -p "$backup" "$INSTALL_DIR/bin/paqet" && log_info "Previous version restored"
+            fi
         fi
-        log_error "Update failed and no backup available"
+        [ "$was_running" = true ] && ! is_paqet_running && _restart_backend paqet
         return 1
     fi
 
-    # Update version in settings
     PAQET_VERSION="$target_tag"
     _safe_update_setting "PAQET_VERSION" "$target_tag" "$INSTALL_DIR/settings.conf"
-
     log_success "paqet updated to ${target_tag}"
-
-    if [ "$was_running" = true ]; then
-        start_paqet
-    fi
+    [ "$was_running" = true ] && _restart_backend paqet
+    return 0
 }
 
 rollback_paqet() {
@@ -4973,8 +2795,9 @@ rollback_paqet() {
     echo ""
     echo "  0. Cancel"
     echo ""
+    local choice=""
     read -p "  Select backup to restore [0-${#backups[@]}]: " choice < /dev/tty || true
-    if [ "$choice" = "0" ]; then
+    if [ "$choice" = "0" ] || [ -z "$choice" ]; then
         log_info "Cancelled"
         return 0
     fi
@@ -4987,12 +2810,12 @@ rollback_paqet() {
     log_info "Rolling back to: $(basename "$selected")"
 
     local was_running=false
-    is_running && was_running=true
-    [ "$was_running" = true ] && stop_paqet
+    is_paqet_running && was_running=true
 
-    if ! cp "$selected" "$INSTALL_DIR/bin/paqet"; then
+    # Copy first, so a full disk cannot leave us without a binary
+    if ! cp "$selected" "$INSTALL_DIR/bin/paqet.new" || ! mv -f "$INSTALL_DIR/bin/paqet.new" "$INSTALL_DIR/bin/paqet"; then
         log_error "Failed to restore backup"
-        [ "$was_running" = true ] && start_paqet
+        rm -f "$INSTALL_DIR/bin/paqet.new"
         return 1
     fi
     chmod +x "$INSTALL_DIR/bin/paqet"
@@ -5022,35 +2845,32 @@ rollback_paqet() {
     fi
 
     log_success "Rolled back successfully"
+    log_warn "The other side of the tunnel must run the same paqet version."
 
-    [ "$was_running" = true ] && start_paqet
+    if [ "$was_running" = true ]; then _restart_backend paqet; fi
 }
 
 update_management_script() {
     local update_url="https://raw.githubusercontent.com/SamNet-dev/paqctl/main/paqctl.sh"
     local tmp_script
-    tmp_script=$(mktemp "/tmp/paqctl-update-XXXXXXXX.sh")
+    tmp_script=$(mktemp "/tmp/paqctl-update-XXXXXXXX") || { log_warn "Could not create a temp file"; return 0; }
 
     log_info "Checking for management script updates..."
-    if ! curl -sL --max-time 30 --max-filesize 2097152 -o "$tmp_script" "$update_url" 2>/dev/null; then
+    if ! curl -fsSL --max-time 60 --max-filesize 2097152 -o "$tmp_script" "$update_url" 2>/dev/null; then
         log_warn "Could not check for script updates"
         rm -f "$tmp_script"
         return 0
     fi
 
     # Validate: must contain our markers, be a bash script, and pass syntax check
-    if ! head -n 1 "$tmp_script" 2>/dev/null | grep -q "^#!.*bash"; then
-        log_warn "Downloaded file is not a bash script, skipping"
-        rm -f "$tmp_script"
-        return 0
-    fi
-    if grep -q "PAQET_REPO=" "$tmp_script" && \
+    if head -n 1 "$tmp_script" 2>/dev/null | grep -q "^#!.*bash" && \
+       grep -q "PAQET_REPO=" "$tmp_script" && \
        grep -q "create_management_script" "$tmp_script" && \
        grep -q "PAQCTL_VERSION=" "$tmp_script" && \
        bash -n "$tmp_script" 2>/dev/null; then
         local _update_output
-        if _update_output=$(bash "$tmp_script" --update-components 2>&1); then
-            log_success "Management script updated"
+        if _update_output=$(PAQCTL_BACKENDS_DONE=1 INSTALL_DIR="$INSTALL_DIR" bash "$tmp_script" --update-components 2>&1); then
+            log_success "Management script is up to date (v$(sed -n 's/^VERSION="\(.*\)"$/\1/p' "$tmp_script" | head -1))"
         else
             log_warn "Management script update execution failed: ${_update_output:-unknown error}"
         fi
@@ -5066,14 +2886,9 @@ update_management_script() {
 
 generate_secret() {
     echo ""
-    local key
-    key=$("$INSTALL_DIR/bin/paqet" secret 2>/dev/null || true)
-    if [ -z "$key" ]; then
-        key=$(openssl rand -base64 32 2>/dev/null | tr -d '=+/' | head -c 32)
-    fi
-    echo -e "  ${GREEN}${BOLD}New encryption key: ${key}${NC}"
+    echo -e "  ${GREEN}${BOLD}New encryption key: $(_new_paqet_key)${NC}"
     echo ""
-    echo -e "  ${DIM}Share this key securely with client users.${NC}"
+    echo -e "  ${DIM}This only prints a key. To use a new key on this server: sudo paqctl rotate-key${NC}"
     echo ""
 }
 
@@ -5082,14 +2897,15 @@ generate_secret() {
 #═══════════════════════════════════════════════════════════════════════
 
 show_firewall() {
-    if [ "$ROLE" != "server" ] && [ "$BACKEND" != "gfw-knocker" ]; then
+    if [ -z "$(_firewall_rules)" ]; then
         echo ""
         log_info "Firewall rules only apply in server mode or GFK client mode"
         echo ""
-        return
+        _has_tty && read -n 1 -s -r -p "  Press any key..." < /dev/tty
+        return 0
     fi
 
-    local redraw=true
+    local redraw=true fw_choice _fam _rest
     while true; do
         if [ "$redraw" = true ]; then
             echo ""
@@ -5100,72 +2916,23 @@ show_firewall() {
 
             local _fw_backend="iptables"
             _is_firewalld_active && _fw_backend="firewalld"
-            echo -e "  ${DIM}Backend: ${_fw_backend}${NC}"
+            echo -e "  ${DIM}Firewall: ${_fw_backend}${NC}"
             echo ""
+            echo -e "  ${BOLD}Required rules for ${BACKEND}:${NC}"
+            echo ""
+            while read -r _fam _rest; do
+                # shellcheck disable=SC2086
+                if _rule check "$_fam" $_rest; then
+                    echo -e "  ${GREEN}✓${NC} ${_fam} ${_rest/ -m comment --comment paqctl/}"
+                elif [ "$_fam" = "ipv6" ]; then
+                    echo -e "  ${YELLOW}!${NC} ${_fam} ${_rest/ -m comment --comment paqctl/}  ${DIM}missing (only needed for IPv6)${NC}"
+                else
+                    echo -e "  ${RED}✗${NC} ${_fam} ${_rest/ -m comment --comment paqctl/}  ${DIM}MISSING${NC}"
+                fi
+            done <<< "$(_firewall_rules)"
 
-            if [ "$BACKEND" = "gfw-knocker" ]; then
-                local vio_port
-                if [ "$ROLE" = "server" ]; then
-                    vio_port="${GFK_VIO_PORT:-45000}"
-                else
-                    vio_port="${GFK_VIO_CLIENT_PORT:-40000}"
-                fi
-                echo -e "  ${BOLD}Required rules for VIO port ${vio_port}:${NC}"
-                echo ""
-                if [ "$_fw_backend" = "firewalld" ]; then
-                    firewall-cmd --direct --query-rule ipv4 raw PREROUTING 0 -p tcp --dport "$vio_port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null \
-                        && echo -e "  ${GREEN}✓${NC} PREROUTING NOTRACK (dport $vio_port)" \
-                        || echo -e "  ${RED}✗${NC} PREROUTING NOTRACK (dport $vio_port)  ${DIM}MISSING${NC}"
-                    firewall-cmd --direct --query-rule ipv4 raw OUTPUT 0 -p tcp --sport "$vio_port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null \
-                        && echo -e "  ${GREEN}✓${NC} OUTPUT NOTRACK (sport $vio_port)" \
-                        || echo -e "  ${RED}✗${NC} OUTPUT NOTRACK (sport $vio_port)  ${DIM}MISSING${NC}"
-                    firewall-cmd --direct --query-rule ipv4 filter INPUT 0 -p tcp --dport "$vio_port" -m comment --comment "paqctl" -j DROP 2>/dev/null \
-                        && echo -e "  ${GREEN}✓${NC} INPUT DROP (dport $vio_port)" \
-                        || echo -e "  ${RED}✗${NC} INPUT DROP (dport $vio_port)  ${DIM}MISSING${NC}"
-                    firewall-cmd --direct --query-rule ipv4 filter OUTPUT 0 -p tcp --sport "$vio_port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null \
-                        && echo -e "  ${GREEN}✓${NC} RST DROP (sport $vio_port)" \
-                        || echo -e "  ${RED}✗${NC} RST DROP (sport $vio_port)  ${DIM}MISSING${NC}"
-                else
-                    iptables -t raw -C PREROUTING -p tcp --dport "$vio_port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null \
-                        && echo -e "  ${GREEN}✓${NC} PREROUTING NOTRACK (dport $vio_port)" \
-                        || echo -e "  ${RED}✗${NC} PREROUTING NOTRACK (dport $vio_port)  ${DIM}MISSING${NC}"
-                    iptables -t raw -C OUTPUT -p tcp --sport "$vio_port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null \
-                        && echo -e "  ${GREEN}✓${NC} OUTPUT NOTRACK (sport $vio_port)" \
-                        || echo -e "  ${RED}✗${NC} OUTPUT NOTRACK (sport $vio_port)  ${DIM}MISSING${NC}"
-                    iptables -C INPUT -p tcp --dport "$vio_port" -m comment --comment "paqctl" -j DROP 2>/dev/null \
-                        && echo -e "  ${GREEN}✓${NC} INPUT DROP (dport $vio_port)" \
-                        || echo -e "  ${RED}✗${NC} INPUT DROP (dport $vio_port)  ${DIM}MISSING${NC}"
-                    iptables -C OUTPUT -p tcp --sport "$vio_port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null \
-                        && echo -e "  ${GREEN}✓${NC} RST DROP (sport $vio_port)" \
-                        || echo -e "  ${RED}✗${NC} RST DROP (sport $vio_port)  ${DIM}MISSING${NC}"
-                fi
-            else
-                local port="${LISTEN_PORT:-8443}"
-                echo -e "  ${BOLD}Required rules for port ${port}:${NC}"
-                echo ""
-                if [ "$_fw_backend" = "firewalld" ]; then
-                    firewall-cmd --direct --query-rule ipv4 raw PREROUTING 0 -p tcp --dport "$port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null \
-                        && echo -e "  ${GREEN}✓${NC} PREROUTING NOTRACK (dport $port)" \
-                        || echo -e "  ${RED}✗${NC} PREROUTING NOTRACK (dport $port)  ${DIM}MISSING${NC}"
-                    firewall-cmd --direct --query-rule ipv4 raw OUTPUT 0 -p tcp --sport "$port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null \
-                        && echo -e "  ${GREEN}✓${NC} OUTPUT NOTRACK (sport $port)" \
-                        || echo -e "  ${RED}✗${NC} OUTPUT NOTRACK (sport $port)  ${DIM}MISSING${NC}"
-                    firewall-cmd --direct --query-rule ipv4 mangle OUTPUT 0 -p tcp --sport "$port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null \
-                        && echo -e "  ${GREEN}✓${NC} RST DROP (sport $port)" \
-                        || echo -e "  ${RED}✗${NC} RST DROP (sport $port)  ${DIM}MISSING${NC}"
-                else
-                    iptables -t raw -C PREROUTING -p tcp --dport "$port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null \
-                        && echo -e "  ${GREEN}✓${NC} PREROUTING NOTRACK (dport $port)" \
-                        || echo -e "  ${RED}✗${NC} PREROUTING NOTRACK (dport $port)  ${DIM}MISSING${NC}"
-                    iptables -t raw -C OUTPUT -p tcp --sport "$port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null \
-                        && echo -e "  ${GREEN}✓${NC} OUTPUT NOTRACK (sport $port)" \
-                        || echo -e "  ${RED}✗${NC} OUTPUT NOTRACK (sport $port)  ${DIM}MISSING${NC}"
-                    iptables -t mangle -C OUTPUT -p tcp --sport "$port" -m comment --comment "paqctl" --tcp-flags RST RST -j DROP 2>/dev/null \
-                        && echo -e "  ${GREEN}✓${NC} RST DROP (sport $port)" \
-                        || echo -e "  ${RED}✗${NC} RST DROP (sport $port)  ${DIM}MISSING${NC}"
-                fi
-            fi
-
+            echo ""
+            echo -e "  ${DIM}The service adds these rules when it starts and removes them when it stops.${NC}"
             echo ""
             echo -e "  ${BOLD}Actions:${NC}"
             echo "  1. Apply missing rules"
@@ -5179,15 +2946,13 @@ show_firewall() {
         case "$fw_choice" in
             1)
                 _apply_firewall
-                _persist_firewall
-                log_success "Firewall rules applied and persisted"
+                if _firewall_ok; then log_success "Firewall rules applied"; else log_error "Some rules could not be applied"; fi
                 read -n 1 -s -r -p "  Press any key..." < /dev/tty || true
                 redraw=true
                 ;;
             2)
                 _remove_firewall
-                _persist_firewall
-                log_success "Firewall rules removed"
+                log_success "Firewall rules removed until the next service start"
                 read -n 1 -s -r -p "  Press any key..." < /dev/tty || true
                 redraw=true
                 ;;
@@ -5203,240 +2968,71 @@ show_firewall() {
 #═══════════════════════════════════════════════════════════════════════
 
 _change_config_gfk() {
-    local was_running="$1"
-    echo ""
-    echo -e "${BOLD}Select role:${NC}"
-    echo "  1. Server"
-    echo "  2. Client"
-    echo ""
-    local role_choice
-    read -p "  Enter choice [1/2]: " role_choice < /dev/tty || true
-    case "$role_choice" in
-        1) ROLE="server" ;;
-        2) ROLE="client" ;;
-        *) log_warn "Invalid. Keeping current role: $ROLE" ;;
-    esac
-
+    local input
     if [ "$ROLE" = "server" ]; then
         echo -e "${BOLD}Server public IP${NC} [${GFK_SERVER_IP}]:"
-        read -p "  IP: " input < /dev/tty || true
-        if [ -n "$input" ] && ! _validate_ip "$input"; then
-            log_error "Invalid IP address"; return 1
-        fi
-        [ -n "$input" ] && GFK_SERVER_IP="$input"
-
-        echo -e "${BOLD}VIO TCP port${NC} [${GFK_VIO_PORT:-45000}]:"
-        read -p "  Port: " input < /dev/tty || true
-        if [ -n "$input" ] && ! _validate_port "$input"; then
-            log_error "Invalid port number"; return 1
-        fi
-        [ -n "$input" ] && GFK_VIO_PORT="$input"
-
-        echo -e "${BOLD}QUIC port${NC} [${GFK_QUIC_PORT:-25000}]:"
-        read -p "  Port: " input < /dev/tty || true
-        if [ -n "$input" ] && ! _validate_port "$input"; then
-            log_error "Invalid port number"; return 1
-        fi
-        [ -n "$input" ] && GFK_QUIC_PORT="$input"
-
-        echo -e "${BOLD}Auth code${NC} [keep current]:"
-        read -p "  Code: " input < /dev/tty || true
-        [ -n "$input" ] && GFK_AUTH_CODE="$input"
-
-        echo -e "${BOLD}Port mappings${NC} [${GFK_PORT_MAPPINGS:-14000:443}]:"
-        read -p "  Mappings: " input < /dev/tty || true
-        [ -n "$input" ] && GFK_PORT_MAPPINGS="$input"
-
-        echo -e "${BOLD}Outgoing TCP flags${NC} [${GFK_TCP_FLAGS:-AP}]:"
-        echo -e "  ${DIM}Controls TCP flags on outgoing violated packets (default: AP)${NC}"
-        echo -e "  ${DIM}Valid flags: S(SYN) A(ACK) P(PSH) R(RST) F(FIN) U(URG)${NC}"
-        read -p "  Flags: " input < /dev/tty || true
-        if [ -n "$input" ] && ! [[ "$input" =~ ^[FSRPAUEC]+$ ]]; then
-            log_error "Invalid flags. Use uppercase letters only: F, S, R, P, A, U, E, C"; return 1
-        fi
-        [ -n "$input" ] && GFK_TCP_FLAGS="$input"
     else
         echo -e "${BOLD}Server IP${NC} [${GFK_SERVER_IP}]:"
-        read -p "  IP: " input < /dev/tty || true
-        if [ -n "$input" ] && ! _validate_ip "$input"; then
-            log_error "Invalid IP address"; return 1
-        fi
-        [ -n "$input" ] && GFK_SERVER_IP="$input"
+    fi
+    read -p "  IP: " input < /dev/tty || true
+    GFK_SERVER_IP="${input:-$GFK_SERVER_IP}"
+    _validate_ip "$GFK_SERVER_IP" || { log_error "Invalid IP address"; GFK_SERVER_IP=""; return 1; }
 
-        echo -e "${BOLD}Server's VIO TCP port${NC} [${GFK_VIO_PORT:-45000}] (must match server):"
+    local _ports="GFK_VIO_PORT:VIO_TCP_port_of_the_server:45000 GFK_QUIC_PORT:QUIC_port_of_the_server:25000"
+    [ "$ROLE" = "client" ] && _ports="$_ports GFK_VIO_CLIENT_PORT:Local_VIO_client_port:40000 GFK_QUIC_CLIENT_PORT:Local_QUIC_client_port:20000"
+    local _item _name _label _default
+    for _item in $_ports; do
+        IFS=: read -r _name _label _default <<< "$_item"
+        _default="${!_name:-$_default}"
+        echo -e "${BOLD}${_label//_/ }${NC} [${_default}]:"
         read -p "  Port: " input < /dev/tty || true
-        if [ -n "$input" ] && ! _validate_port "$input"; then
-            log_error "Invalid port number"; return 1
+        _validate_port "${input:-$_default}" || { log_error "Invalid port number"; return 1; }
+        printf -v "$_name" '%s' "${input:-$_default}"
+    done
+
+    if [ -z "$GFK_AUTH_CODE" ] && [ "$ROLE" = "server" ]; then
+        GFK_AUTH_CODE=$(openssl rand -hex 8 2>/dev/null)
+        echo ""
+        echo -e "${GREEN}${BOLD}  Generated Auth Code: ${GFK_AUTH_CODE}${NC}"
+        echo -e "${YELLOW}  IMPORTANT: Save this code! Clients need it to connect.${NC}"
+    fi
+    echo -e "${BOLD}Auth code${NC}${GFK_AUTH_CODE:+ [Enter to keep]}:"
+    _ask_secret GFK_AUTH_CODE "$GFK_AUTH_CODE" "Code" || return 1
+
+    echo -e "${BOLD}Port mappings${NC} (same on server and client) [${GFK_PORT_MAPPINGS:-14000:443}]:"
+    read -p "  Mappings: " input < /dev/tty || true
+    input="${input:-${GFK_PORT_MAPPINGS:-14000:443}}"
+    _validate_mappings "$input" || { log_error "Invalid mappings. Example: 14000:443,15000:2096"; return 1; }
+    if [ "$ROLE" = "server" ] && [[ ",$input," == *":${GFK_VIO_PORT},"* ]]; then
+        log_error "The VIO port (${GFK_VIO_PORT}) cannot be a target port in the mappings, because direct access to it is blocked."
+        return 1
+    fi
+    # The SOCKS5 mapping keeps its server port when only the client port changes
+    local _socks_target="${GFK_SOCKS_PORT:-}"
+    if [ -z "$_socks_target" ] && [[ ",$GFK_PORT_MAPPINGS," == *",${GFK_SOCKS_VIO_PORT:-none}:"* ]]; then
+        _socks_target=",$GFK_PORT_MAPPINGS,"
+        _socks_target="${_socks_target#*,${GFK_SOCKS_VIO_PORT}:}"
+        _socks_target="${_socks_target%%,*}"
+    fi
+    GFK_PORT_MAPPINGS="$input"
+    if [[ ",$GFK_PORT_MAPPINGS," != *",${GFK_SOCKS_VIO_PORT:-none}:${_socks_target:-none},"* ]]; then
+        GFK_SOCKS_VIO_PORT=""
+        if [ -n "$_socks_target" ] && [[ ",$GFK_PORT_MAPPINGS," =~ ,([0-9]+):${_socks_target}, ]]; then
+            GFK_SOCKS_VIO_PORT="${BASH_REMATCH[1]}"
         fi
-        [ -n "$input" ] && GFK_VIO_PORT="$input"
-
-        echo -e "${BOLD}Local VIO client port${NC} [${GFK_VIO_CLIENT_PORT:-40000}]:"
-        read -p "  Port: " input < /dev/tty || true
-        if [ -n "$input" ] && ! _validate_port "$input"; then
-            log_error "Invalid port number"; return 1
-        fi
-        [ -n "$input" ] && GFK_VIO_CLIENT_PORT="$input"
-
-        echo -e "${BOLD}Server's QUIC port${NC} [${GFK_QUIC_PORT:-25000}] (must match server):"
-        read -p "  Port: " input < /dev/tty || true
-        if [ -n "$input" ] && ! _validate_port "$input"; then
-            log_error "Invalid port number"; return 1
-        fi
-        [ -n "$input" ] && GFK_QUIC_PORT="$input"
-
-        echo -e "${BOLD}Local QUIC client port${NC} [${GFK_QUIC_CLIENT_PORT:-20000}]:"
-        read -p "  Port: " input < /dev/tty || true
-        if [ -n "$input" ] && ! _validate_port "$input"; then
-            log_error "Invalid port number"; return 1
-        fi
-        [ -n "$input" ] && GFK_QUIC_CLIENT_PORT="$input"
-
-        echo -e "${BOLD}Auth code${NC}:"
-        read -p "  Code: " input < /dev/tty || true
-        [ -n "$input" ] && GFK_AUTH_CODE="$input"
-
-        echo -e "${BOLD}Port mappings${NC} [${GFK_PORT_MAPPINGS:-14000:443}]:"
-        read -p "  Mappings: " input < /dev/tty || true
-        [ -n "$input" ] && GFK_PORT_MAPPINGS="$input"
-
-        echo -e "${BOLD}Outgoing TCP flags${NC} [${GFK_TCP_FLAGS:-AP}]:"
-        echo -e "  ${DIM}Controls TCP flags on outgoing violated packets (default: AP)${NC}"
-        echo -e "  ${DIM}Valid flags: S(SYN) A(ACK) P(PSH) R(RST) F(FIN) U(URG)${NC}"
-        read -p "  Flags: " input < /dev/tty || true
-        if [ -n "$input" ] && ! [[ "$input" =~ ^[FSRPAUEC]+$ ]]; then
-            log_error "Invalid flags. Use uppercase letters only: F, S, R, P, A, U, E, C"; return 1
-        fi
-        [ -n "$input" ] && GFK_TCP_FLAGS="$input"
     fi
 
-    # Regenerate parameters.py
-    generate_gfk_config || { [ "$was_running" = true ] && start_paqet; return 1; }
-
-    # Regenerate wrapper if client
-    if [ "$ROLE" = "client" ]; then
-        create_gfk_client_wrapper
-    fi
-
-    # Save settings
-    local IFACE="" GW_MAC=""
-    save_settings
-
-    # Re-apply firewall
-    _apply_firewall
-
-    # Restart
-    [ "$was_running" = true ] && start_paqet
-    log_success "GFW-knocker configuration updated"
+    echo -e "${BOLD}Outgoing TCP flags${NC} [${GFK_TCP_FLAGS:-AP}]:"
+    echo -e "  ${DIM}Must include A(ACK) and P(PSH), or the other side ignores the packets (default: AP)${NC}"
+    echo -e "  ${DIM}Optional extra flags: S(SYN) R(RST) F(FIN) U(URG) E(ECE) C(CWR)${NC}"
+    read -p "  Flags: " input < /dev/tty || true
+    input="${input:-${GFK_TCP_FLAGS:-AP}}"
+    _validate_gfk_flags "$input" || { log_error "Invalid flags. Use uppercase letters and include A and P (e.g. AP)"; return 1; }
+    GFK_TCP_FLAGS="$input"
 }
 
-change_config() {
-    echo ""
-    echo -e "${CYAN}═══════════════════════════════════════════════════════════════${NC}"
-    echo -e "${BOLD}  CHANGE CONFIGURATION${NC}"
-    echo -e "${CYAN}═══════════════════════════════════════════════════════════════${NC}"
-    echo ""
-    local _warn_text="config"
-    [ "$BACKEND" = "gfw-knocker" ] && _warn_text="parameters.py"
-    echo -e "  ${YELLOW}Warning: This will regenerate ${_warn_text} and restart ${BACKEND}.${NC}"
-    echo ""
-    read -p "  Continue? [y/N]: " confirm < /dev/tty || true
-    if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
-        return 0
-    fi
-
-    local was_running=false
-    is_running && was_running=true
-    [ "$was_running" = true ] && stop_paqet
-
-    if [ "$BACKEND" = "gfw-knocker" ]; then
-        _remove_firewall
-        _change_config_gfk "$was_running"
-        return
-    fi
-
-    # Remove old firewall rules (save old port before user changes it)
-    local _saved_port="$LISTEN_PORT"
-    if [ "$ROLE" = "server" ] && [ -n "$_saved_port" ]; then
-        _remove_firewall
-    fi
-
-    # Re-run wizard (inline version)
-    echo ""
-    echo -e "${BOLD}Select role:${NC}"
-    echo "  1. Server"
-    echo "  2. Client"
-    echo ""
-    local role_choice
-    read -p "  Enter choice [1/2]: " role_choice < /dev/tty || true
-    case "$role_choice" in
-        1) ROLE="server" ;;
-        2) ROLE="client" ;;
-        *)
-            log_warn "Invalid choice. Defaulting to server."
-            ROLE="server"
-            ;;
-    esac
-
-    # Detect network
-    local _iface=$(ip route show default 2>/dev/null | awk '{print $5; exit}')
-    # Note: grep returns exit 1 if no matches, so we add || true for pipefail
-    local _ip=$(ip -4 addr show "$_iface" 2>/dev/null | awk '/inet /{print $2}' | cut -d/ -f1 | { grep -o '[0-9.]*' || true; } | head -1)
-    local _gw=$(ip route show default 2>/dev/null | awk '{print $3; exit}')
-    local _gw_mac=""
-    [ -n "$_gw" ] && _gw_mac=$(ip neigh show "$_gw" 2>/dev/null | awk '/lladdr/{print $5; exit}')
-
-    echo ""
-    echo -e "${BOLD}Interface${NC} [${_iface:-$INTERFACE}]:"
-    read -p "  Interface: " input < /dev/tty || true
-    INTERFACE="${input:-${_iface:-$INTERFACE}}"
-
-    echo -e "${BOLD}Local IP${NC} [${_ip:-$LOCAL_IP}]:"
-    read -p "  IP: " input < /dev/tty || true
-    LOCAL_IP="${input:-${_ip:-$LOCAL_IP}}"
-
-    echo -e "${BOLD}Gateway MAC${NC} [${_gw_mac:-$GATEWAY_MAC}]:"
-    read -p "  MAC: " input < /dev/tty || true
-    GATEWAY_MAC="${input:-${_gw_mac:-$GATEWAY_MAC}}"
-    if [ -n "$GATEWAY_MAC" ] && ! _validate_mac "$GATEWAY_MAC"; then
-        log_warn "Invalid MAC address format (expected: aa:bb:cc:dd:ee:ff)"
-        read -p "  Enter valid MAC address: " input < /dev/tty || true
-        if [ -n "$input" ] && ! _validate_mac "$input"; then
-            log_warn "Invalid MAC format, keeping current value"
-            input=""
-        fi
-        [ -n "$input" ] && GATEWAY_MAC="$input"
-    fi
-
-    if [ "$ROLE" = "server" ]; then
-        echo -e "${BOLD}Port${NC} [${LISTEN_PORT:-8443}]:"
-        read -p "  Port: " input < /dev/tty || true
-        LISTEN_PORT="${input:-${LISTEN_PORT:-8443}}"
-        if ! _validate_port "$LISTEN_PORT"; then
-            log_warn "Invalid port. Using default 8443."
-            LISTEN_PORT=8443
-        fi
-
-        echo -e "${BOLD}Encryption key${NC} [keep current]:"
-        read -p "  Key (enter to keep): " input < /dev/tty || true
-        [ -n "$input" ] && ENCRYPTION_KEY="$input"
-        REMOTE_SERVER=""
-        SOCKS_PORT=""
-    else
-        echo -e "${BOLD}Remote server${NC} (IP:PORT):"
-        read -p "  Server: " input < /dev/tty || true
-        REMOTE_SERVER="${input:-$REMOTE_SERVER}"
-
-        echo -e "${BOLD}Encryption key${NC}:"
-        read -p "  Key: " input < /dev/tty || true
-        [ -n "$input" ] && ENCRYPTION_KEY="$input"
-
-        echo -e "${BOLD}SOCKS5 port${NC} [${SOCKS_PORT:-1080}]:"
-        read -p "  Port: " input < /dev/tty || true
-        SOCKS_PORT="${input:-${SOCKS_PORT:-1080}}"
-        LISTEN_PORT=""
-    fi
-
-    # TCP flags (for both server and client)
+_ask_paqet_flags() {
+    local input
     echo -e "${BOLD}TCP local flag${NC} [${PAQET_TCP_LOCAL_FLAG:-PA}]:"
     echo -e "  ${DIM}Controls TCP flags on outgoing packets (default: PA = PSH+ACK)${NC}"
     echo -e "  ${DIM}Valid flags: S(SYN) A(ACK) P(PSH) R(RST) F(FIN) U(URG) E(ECE) C(CWR)${NC}"
@@ -5457,166 +3053,75 @@ change_config() {
         input=""
     fi
     [ -n "$input" ] && PAQET_TCP_REMOTE_FLAG="$input"
+    return 0
+}
 
-    # Save
-    local IFACE="$INTERFACE"
-    local GW_MAC="$GATEWAY_MAC"
-    # Regenerate YAML
-    local tmp_conf
-    tmp_conf=$(mktemp "$INSTALL_DIR/config.yaml.XXXXXXXX")
-    # Validate required fields
-    if [ -z "$INTERFACE" ] || [ -z "$LOCAL_IP" ] || [ -z "$GATEWAY_MAC" ] || [ -z "$ENCRYPTION_KEY" ]; then
-        log_error "Missing required configuration fields"
-        rm -f "$tmp_conf"
-        [ "$was_running" = true ] && start_paqet
-        return 1
+change_config() {
+    echo ""
+    echo -e "${CYAN}═══════════════════════════════════════════════════════════════${NC}"
+    echo -e "${BOLD}  CHANGE CONFIGURATION${NC}"
+    echo -e "${CYAN}═══════════════════════════════════════════════════════════════${NC}"
+    echo ""
+    echo -e "  ${YELLOW}This changes the ${BACKEND} settings and restarts ${BACKEND}.${NC}"
+    echo ""
+    local confirm="" role_choice=""
+    read -p "  Continue? [y/N]: " confirm < /dev/tty || true
+    if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
+        return 0
     fi
 
-    # Escape YAML special characters to prevent injection
-    _escape_yaml() {
-        local s="$1"
-        if [[ "$s" =~ [:\#\[\]{}\"\'\|\>\<\&\*\!\%\@\`] ]] || [[ "$s" =~ ^[[:space:]] ]] || [[ "$s" =~ [[:space:]]$ ]]; then
-            s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; printf '"%s"' "$s"
-        else
-            printf '%s' "$s"
-        fi
-    }
-    # Set permissions before writing
-    chmod 600 "$tmp_conf" 2>/dev/null
-    (
-    umask 077
-    local _y_iface _y_ip _y_mac _y_key _y_server _tcp_local_flags _tcp_remote_flags
-    _y_iface=$(_escape_yaml "$INTERFACE")
-    _y_ip=$(_escape_yaml "$LOCAL_IP")
-    _y_mac=$(_escape_yaml "$GATEWAY_MAC")
-    _y_key=$(_escape_yaml "$ENCRYPTION_KEY")
-    _tcp_local_flags=$(echo "${PAQET_TCP_LOCAL_FLAG:-PA}" | sed 's/,/", "/g; s/.*/["&"]/')
-    _tcp_remote_flags=$(echo "${PAQET_TCP_REMOTE_FLAG:-PA}" | sed 's/,/", "/g; s/.*/["&"]/')
-    if [ "$ROLE" = "server" ]; then
-        cat > "$tmp_conf" << EOF
-role: "server"
+    # Before the role changes, because each role runs another program
+    local was_running=false
+    is_running && was_running=true
 
-log:
-  level: "info"
+    echo ""
+    echo -e "${BOLD}Select role${NC} [current: ${ROLE}]:"
+    echo "  1. Server"
+    echo "  2. Client"
+    echo ""
+    read -p "  Enter choice [1/2, Enter keeps current]: " role_choice < /dev/tty || true
+    case "$role_choice" in
+        1) ROLE="server" ;;
+        2) ROLE="client" ;;
+    esac
 
-listen:
-  addr: ":${LISTEN_PORT}"
-
-network:
-  interface: "${_y_iface}"
-  ipv4:
-    addr: "${_y_ip}:${LISTEN_PORT}"
-    router_mac: "${_y_mac}"
-  tcp:
-    local_flag: ${_tcp_local_flags}
-    remote_flag: ${_tcp_remote_flags}
-
-transport:
-  protocol: "kcp"
-  kcp:
-    mode: "fast"
-    key: "${_y_key}"
-EOF
+    # Ask first. Nothing is stopped or changed until every answer is valid.
+    local _ok=true
+    if [ "$BACKEND" = "gfw-knocker" ]; then
+        _change_config_gfk || _ok=false
     else
-        _y_server=$(_escape_yaml "$REMOTE_SERVER")
-        cat > "$tmp_conf" << EOF
-role: "client"
-
-log:
-  level: "info"
-
-socks5:
-  - listen: "127.0.0.1:${SOCKS_PORT}"
-
-network:
-  interface: "${_y_iface}"
-  ipv4:
-    addr: "${_y_ip}:0"
-    router_mac: "${_y_mac}"
-  tcp:
-    local_flag: ${_tcp_local_flags}
-    remote_flag: ${_tcp_remote_flags}
-
-server:
-  addr: "${_y_server}"
-
-transport:
-  protocol: "kcp"
-  kcp:
-    mode: "fast"
-    key: "${_y_key}"
-EOF
+        _ask_paqet_config && _ask_paqet_flags || _ok=false
     fi
-    )
-    if ! mv "$tmp_conf" "$INSTALL_DIR/config.yaml"; then
-        log_error "Failed to save configuration"
-        rm -f "$tmp_conf"
+    if [ "$_ok" = false ]; then
+        _load_settings
+        log_warn "Nothing was changed. The previous configuration is still active."
+        return 1
+    fi
+
+    # Stop with the old settings, because they hold the old role and ports
+    [ "$was_running" = true ] && "$INSTALL_DIR/paqctl" stop
+    _remove_all_paqctl_firewall_rules
+
+    if [ "$BACKEND" = "gfw-knocker" ]; then
+        # Our own Xray must listen on the mapped port. A panel is left alone.
+        if [ "$ROLE" = "server" ] && { ! check_xray_installed || _own_xray_only; }; then
+            setup_xray_for_gfk || _ok=false
+        fi
+        [ "$_ok" = true ] && { generate_gfk_certs && generate_gfk_config || _ok=false; }
+        [ "$ROLE" = "client" ] && create_gfk_client_wrapper
+    else
+        generate_paqet_yaml "$INSTALL_DIR/config.yaml" || _ok=false
+    fi
+    if [ "$_ok" = false ]; then
+        _load_settings
         [ "$was_running" = true ] && start_paqet
         return 1
     fi
-    chmod 600 "$INSTALL_DIR/config.yaml" 2>/dev/null
-
-    # Save settings
-    local _tmp
-    _tmp=$(mktemp "$INSTALL_DIR/settings.conf.XXXXXXXX")
-    # Read current telegram settings
-    local _tg_token="${TELEGRAM_BOT_TOKEN:-}"
-    local _tg_chat="${TELEGRAM_CHAT_ID:-}"
-    local _tg_interval="${TELEGRAM_INTERVAL:-6}"
-    local _tg_enabled="${TELEGRAM_ENABLED:-false}"
-    local _tg_alerts="${TELEGRAM_ALERTS_ENABLED:-true}"
-    local _tg_daily="${TELEGRAM_DAILY_SUMMARY:-true}"
-    local _tg_weekly="${TELEGRAM_WEEKLY_SUMMARY:-true}"
-    local _tg_label="${TELEGRAM_SERVER_LABEL:-}"
-    local _tg_start_hour="${TELEGRAM_START_HOUR:-0}"
-    (
-    umask 077
-    cat > "$_tmp" << EOF
-BACKEND="${BACKEND:-paqet}"
-ROLE="${ROLE}"
-PAQET_VERSION="${PAQET_VERSION}"
-PAQCTL_VERSION="${VERSION}"
-LISTEN_PORT="${LISTEN_PORT:-}"
-SOCKS_PORT="${SOCKS_PORT:-}"
-INTERFACE="${INTERFACE}"
-LOCAL_IP="${LOCAL_IP}"
-GATEWAY_MAC="${GATEWAY_MAC}"
-ENCRYPTION_KEY="${ENCRYPTION_KEY}"
-REMOTE_SERVER="${REMOTE_SERVER:-}"
-GFK_VIO_PORT="${GFK_VIO_PORT:-}"
-GFK_QUIC_PORT="${GFK_QUIC_PORT:-}"
-GFK_AUTH_CODE="${GFK_AUTH_CODE:-}"
-GFK_PORT_MAPPINGS="${GFK_PORT_MAPPINGS:-}"
-GFK_SOCKS_PORT="${GFK_SOCKS_PORT:-}"
-GFK_SOCKS_VIO_PORT="${GFK_SOCKS_VIO_PORT:-}"
-XRAY_PANEL_DETECTED="${XRAY_PANEL_DETECTED:-false}"
-MICROSOCKS_PORT="${MICROSOCKS_PORT:-}"
-GFK_SERVER_IP="${GFK_SERVER_IP:-}"
-GFK_TCP_FLAGS="${GFK_TCP_FLAGS:-AP}"
-PAQET_TCP_LOCAL_FLAG="${PAQET_TCP_LOCAL_FLAG:-PA}"
-PAQET_TCP_REMOTE_FLAG="${PAQET_TCP_REMOTE_FLAG:-PA}"
-TELEGRAM_BOT_TOKEN="${_tg_token}"
-TELEGRAM_CHAT_ID="${_tg_chat}"
-TELEGRAM_INTERVAL=${_tg_interval}
-TELEGRAM_ENABLED=${_tg_enabled}
-TELEGRAM_ALERTS_ENABLED=${_tg_alerts}
-TELEGRAM_DAILY_SUMMARY=${_tg_daily}
-TELEGRAM_WEEKLY_SUMMARY=${_tg_weekly}
-TELEGRAM_SERVER_LABEL="${_tg_label}"
-TELEGRAM_START_HOUR=${_tg_start_hour}
-EOF
-    )
-    if ! mv "$_tmp" "$INSTALL_DIR/settings.conf"; then
-        log_error "Failed to save settings"
-        rm -f "$_tmp"
-    fi
-    chmod 600 "$INSTALL_DIR/settings.conf" 2>/dev/null
-
+    save_settings || return 1
+    _sync_other_backend
+    _setup_service
     log_success "Configuration updated"
-
-    if [ "$was_running" = true ]; then
-        start_paqet
-    fi
+    if [ "$was_running" = true ]; then start_paqet; fi
 }
 
 #═══════════════════════════════════════════════════════════════════════
@@ -5628,10 +3133,12 @@ backup_config() {
     chmod 700 "$BACKUP_DIR" 2>/dev/null
     local ts=$(date +%Y%m%d%H%M%S)
     local backup_file="$BACKUP_DIR/paqctl-backup-${ts}.tar.gz"
+    local _f _files=()
+    for _f in $_BACKUP_FILES; do
+        [ -f "$INSTALL_DIR/$_f" ] && _files+=("$_f")
+    done
 
-    if ! (umask 077; tar -czf "$backup_file" \
-        -C "$INSTALL_DIR" \
-        config.yaml settings.conf 2>/dev/null); then
+    if [ ${#_files[@]} -eq 0 ] || ! (umask 077; tar -czf "$backup_file" -C "$INSTALL_DIR" "${_files[@]}" 2>/dev/null); then
         log_error "Failed to create backup archive"
         rm -f "$backup_file"
         return 1
@@ -5650,7 +3157,7 @@ restore_config() {
 
     echo -e "${BOLD}Available backups:${NC}"
     echo ""
-    local i=1
+    local i=1 f choice=""
     local backups=()
     for f in "$BACKUP_DIR"/*.tar.gz; do
         backups+=("$f")
@@ -5661,7 +3168,7 @@ restore_config() {
     echo "  0. Cancel"
     echo ""
     read -p "  Select backup [0-${#backups[@]}]: " choice < /dev/tty || true
-    if [ "$choice" = "0" ]; then
+    if [ "$choice" = "0" ] || [ -z "$choice" ]; then
         log_info "Cancelled"
         return 0
     fi
@@ -5673,24 +3180,41 @@ restore_config() {
     local selected="${backups[$((choice-1))]}"
     log_info "Restoring from: $(basename "$selected")"
 
+    # Unpack to a private folder and take only the files that a backup contains
+    local tmp_dir
+    tmp_dir=$(mktemp -d "$INSTALL_DIR/restore.XXXXXXXX") || { log_error "Failed to create temp folder"; return 1; }
+    if ! (umask 077; tar -xzf "$selected" -C "$tmp_dir" --no-same-owner 2>/dev/null || tar -xzf "$selected" -C "$tmp_dir" 2>/dev/null) || \
+       [ ! -f "$tmp_dir/settings.conf" ] || [ -L "$tmp_dir/settings.conf" ]; then
+        log_error "Backup archive is damaged. Nothing was changed."
+        rm -rf "$tmp_dir"
+        return 1
+    fi
+
     local was_running=false
     is_running && was_running=true
     [ "$was_running" = true ] && stop_paqet
+    _remove_all_paqctl_firewall_rules
 
-    if ! (umask 077; tar -xzf "$selected" -C "$INSTALL_DIR" 2>/dev/null); then
-        log_error "Failed to extract backup archive"
-        [ "$was_running" = true ] && start_paqet
-        return 1
-    fi
-    chmod 600 "$INSTALL_DIR/config.yaml" "$INSTALL_DIR/settings.conf" 2>/dev/null
-    chown root:root "$INSTALL_DIR/config.yaml" "$INSTALL_DIR/settings.conf" 2>/dev/null
+    for f in $_BACKUP_FILES; do
+        if [ -f "$tmp_dir/$f" ] && [ ! -L "$tmp_dir/$f" ] && [ -d "$(dirname "$INSTALL_DIR/$f")" ]; then
+            cp "$tmp_dir/$f" "$INSTALL_DIR/$f"
+            chown root:root "$INSTALL_DIR/$f" 2>/dev/null
+            chmod 600 "$INSTALL_DIR/$f"
+        fi
+    done
+    rm -rf "$tmp_dir"
 
-    # Reload settings
     _load_settings
-
+    if _gfk_installed && [ "$ROLE" = "server" ] && _own_xray_only; then
+        # Our own Xray must listen on the restored port
+        if setup_xray_for_gfk; then save_settings; else log_warn "Xray does not listen on the restored port. Run: sudo paqctl config"; fi
+    fi
+    # Older backups do not contain the GFK config
+    _gfk_installed && [ -n "$GFK_AUTH_CODE" ] && generate_gfk_config
+    _setup_service
     log_success "Configuration restored"
 
-    [ "$was_running" = true ] && start_paqet
+    if [ "$was_running" = true ]; then start_paqet; fi
 }
 
 #═══════════════════════════════════════════════════════════════════════
@@ -5700,58 +3224,64 @@ restore_config() {
 show_active_clients() {
     echo ""
     echo -e "${CYAN}═══════════════════════════════════════════════════════════════${NC}"
-    echo -e "${BOLD}  ACTIVE CLIENTS & CONNECTION MONITOR${NC}"
+    echo -e "${BOLD}  RECENT CLIENTS${NC}"
     echo -e "${CYAN}═══════════════════════════════════════════════════════════════${NC}"
     echo ""
     _load_settings
-    local port="${LISTEN_PORT:-8443}"
-    [ "$BACKEND" = "gfw-knocker" ] && port="${GFK_QUIC_PORT:-25000}"
-    echo -e "  ${BOLD}Listening Port:${NC} $port | ${BOLD}Role:${NC} ${ROLE:-unknown}"
-    echo ""
-    if command -v ss &>/dev/null; then
-        echo -e "  ${YELLOW}Active Connections (ss):${NC}"
-        ss -tu state established "( sport = :$port or dport = :$port )" 2>/dev/null | head -30 || true
-        local count=$(ss -tu state established "( sport = :$port or dport = :$port )" 2>/dev/null | grep -v "Netid" | wc -l 2>/dev/null || echo "0")
-        echo ""
-        echo -e "  ${GREEN}Total Established Tunnel Connections:${NC} ${BOLD}$count${NC}"
-    elif command -v netstat &>/dev/null; then
-        echo -e "  ${YELLOW}Active Connections (netstat):${NC}"
-        netstat -tun 2>/dev/null | grep ":$port " | head -30 || true
-        local count=$(netstat -tun 2>/dev/null | grep ":$port " | grep "ESTABLISHED" | wc -l 2>/dev/null || echo "0")
-        echo ""
-        echo -e "  ${GREEN}Total Established Tunnel Connections:${NC} ${BOLD}$count${NC}"
+    if [ "$ROLE" != "server" ]; then
+        log_warn "This list is only available on the server."
+        return 0
+    fi
+    if [ "$BACKEND" = "gfw-knocker" ]; then
+        log_warn "GFW-knocker does not record client addresses, so there is no list for this backend."
+        return 0
+    fi
+    # Raw-socket tunnels do not show up in 'ss' or 'netstat', so read the paqet log
+    local _log
+    if [ -s /var/log/paqet-backend.log ] && _both_installed; then
+        _log=$(tail -n 5000 /var/log/paqet-backend.log 2>/dev/null)
+    elif _use_systemd; then
+        _log=$(journalctl -u paqctl.service --no-pager -n 5000 -o short-iso 2>/dev/null)
     else
-        log_warn "Neither 'ss' nor 'netstat' found on this system."
+        _log=$(tail -n 5000 /var/log/paqctl.log 2>/dev/null)
+    fi
+    local _list
+    _list=$(echo "$_log" | sed -n 's/.*accepted new connection from \(.*\):[0-9]* (local.*/\1/p' | sort | uniq -c | sort -rn | head -30)
+    echo -e "  ${BOLD}Port:${NC} ${LISTEN_PORT:-8443}"
+    echo ""
+    if [ -z "$_list" ]; then
+        echo "  No client connected in the recent log."
+    else
+        echo -e "  ${YELLOW}Connections  Client IP${NC}  ${DIM}(from the recent log, not only live ones)${NC}"
+        echo "$_list" | awk '{printf "  %11s  %s\n", $1, $2}'
     fi
     echo ""
-    if [ "$ROLE" = "server" ] && command -v ss &>/dev/null; then
-        echo -e "  ${YELLOW}Unique Client IP Addresses:${NC}"
-        ss -tn state established "( sport = :$port )" 2>/dev/null | awk '{print $5}' | cut -d: -f1 | grep -v "Address" | grep -v "^$" | sort -u | head -20 || true
-        echo ""
-    fi
 }
 
 run_speedtest() {
     echo ""
     echo -e "${CYAN}═══════════════════════════════════════════════════════════════${NC}"
-    echo -e "${BOLD}  SERVER SPEED & BANDWIDTH TEST${NC}"
+    echo -e "${BOLD}  INTERNET SPEED TEST${NC}"
     echo -e "${CYAN}═══════════════════════════════════════════════════════════════${NC}"
     echo ""
+    echo -e "  ${DIM}This tests the direct connection of this machine, not the tunnel.${NC}"
     if command -v speedtest-cli &>/dev/null; then
         log_info "Running speedtest-cli..."
-        speedtest-cli --simple 2>/dev/null || speedtest-cli 2>/dev/null || log_warn "speedtest-cli encountered an error."
+        speedtest-cli --simple 2>/dev/null && { echo ""; return 0; }
+        log_warn "speedtest-cli failed, using Cloudflare instead."
     elif command -v speedtest &>/dev/null; then
         log_info "Running Ookla speedtest..."
-        speedtest 2>/dev/null || log_warn "Ookla speedtest encountered an error."
+        speedtest 2>/dev/null && { echo ""; return 0; }
+        log_warn "Ookla speedtest failed, using Cloudflare instead."
+    fi
+    log_info "Downloading 25 MB from Cloudflare..."
+    local _bps
+    _bps=$(curl -fs -o /dev/null --max-time 60 -w '%{speed_download}' "https://speed.cloudflare.com/__down?bytes=25000000" 2>/dev/null)
+    if [ -n "$_bps" ] && [ "${_bps%%.*}" -gt 0 ] 2>/dev/null; then
+        echo "$_bps" | awk '{printf "  Download speed: %.1f Mbit/s (%.1f MB/s)\n", $1*8/1000000, $1/1000000}'
     else
-        log_info "Testing download speed using Cloudflare benchmark..."
-        if command -v curl &>/dev/null; then
-            curl -o /dev/null --progress-bar -w "  Download Speed: %{speed_download} bytes/sec (Time: %{time_total}s)\n" https://speed.cloudflare.com/__down?bytes=50000000 2>/dev/null || \
-            curl -o /dev/null --progress-bar https://speed.cloudflare.com/__down?bytes=25000000 2>/dev/null || \
-            log_warn "Speedtest failed. You can install speedtest-cli for detailed metrics: sudo apt install speedtest-cli"
-        else
-            log_warn "curl not found. Cannot perform speed test."
-        fi
+        log_warn "Speed test failed. Cloudflare may be unreachable."
+        return 1
     fi
     echo ""
 }
@@ -5763,39 +3293,47 @@ check_proxy_routing() {
     echo -e "${CYAN}═══════════════════════════════════════════════════════════════${NC}"
     echo ""
     _load_settings
+    if [ "$ROLE" != "client" ]; then
+        log_warn "Run this on the client. The server has no local proxy to test."
+        return 0
+    fi
+    if [ "$BACKEND" = "paqet" ] && [ "${ROUTING_MODE:-socks5}" = "forward" ]; then
+        log_warn "Port forwarding mode has no SOCKS5 proxy to test. Test your target on port ${FORWARD_PORT:-14000}."
+        return 0
+    fi
     local socks_port="${SOCKS_PORT:-1080}"
-    [ "$BACKEND" = "gfw-knocker" ] && socks_port="${GFK_SOCKS_VIO_PORT:-14000}"
-    
+    [ "$BACKEND" = "gfw-knocker" ] && socks_port=$(_gfk_socks_port)
+
     echo -e "  ${BOLD}1. Checking Direct Public IP (ISP):${NC}"
     local direct_ip=$(curl -s --max-time 5 https://api.ipify.org 2>/dev/null || echo "failed")
     echo -e "     Direct IP: ${YELLOW}${direct_ip}${NC}"
     echo ""
-    
+
     echo -e "  ${BOLD}2. Checking Proxy Tunnel IP (via SOCKS5 127.0.0.1:$socks_port):${NC}"
-    if command -v curl &>/dev/null; then
-        local proxy_ip=$(curl -s --max-time 8 --socks5-hostname "127.0.0.1:$socks_port" https://api.ipify.org 2>/dev/null || echo "failed/unreachable")
-        if [ "$proxy_ip" = "failed/unreachable" ]; then
-            echo -e "     Proxy IP:  ${RED}${proxy_ip}${NC}"
-            log_warn "Proxy tunnel is not responding on port $socks_port. Is the client running?"
-        elif [ "$proxy_ip" = "$direct_ip" ] && [ "$direct_ip" != "failed" ]; then
-            echo -e "     Proxy IP:  ${YELLOW}${proxy_ip}${NC}"
-            log_warn "Proxy IP matches direct IP! Notice: If you are running this on the server itself, this is normal."
-        else
-            echo -e "     Proxy IP:  ${GREEN}${proxy_ip}${NC}"
-            log_success "Proxy routing verified! Traffic is tunneling properly."
-        fi
+    local proxy_ip
+    proxy_ip=$(curl -s --max-time 20 --socks5-hostname "127.0.0.1:$socks_port" https://api.ipify.org 2>/dev/null)
+    if [ -z "$proxy_ip" ]; then
+        echo -e "     Proxy IP:  ${RED}failed/unreachable${NC}"
+        log_warn "No answer through the tunnel on port $socks_port. Run: sudo paqctl health"
+        echo ""
+        return 1
+    elif [ "$proxy_ip" = "$direct_ip" ]; then
+        echo -e "     Proxy IP:  ${YELLOW}${proxy_ip}${NC}"
+        log_warn "Proxy IP matches the direct IP, so traffic does not leave through another server."
     else
-        log_warn "curl not found."
+        echo -e "     Proxy IP:  ${GREEN}${proxy_ip}${NC}"
+        log_success "Proxy routing verified! Traffic is tunneling properly."
     fi
     echo ""
     echo -e "  ${BOLD}3. Checking DNS Resolution via Proxy:${NC}"
-    local dns_check=$(curl -s --max-time 8 --socks5-hostname "127.0.0.1:$socks_port" https://edns.ip-api.com/json 2>/dev/null || echo "")
-    if [ -n "$dns_check" ]; then
-        local dns_ip=$(echo "$dns_check" | grep -o '"dns":{"ip":"[^"]*' 2>/dev/null | cut -d'"' -f5 2>/dev/null || echo "resolved")
-        echo -e "     DNS Resolver IP via tunnel: ${GREEN}${dns_ip:-resolved}${NC}"
-        log_success "No DNS leaks detected via socks5-hostname resolution!"
+    local dns_ip
+    dns_ip=$(curl -sL --max-time 20 --socks5-hostname "127.0.0.1:$socks_port" https://edns.ip-api.com/json 2>/dev/null | \
+        sed -n 's/.*"dns"[^}]*"ip"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
+    if [ -n "$dns_ip" ]; then
+        echo -e "     DNS Resolver IP via tunnel: ${GREEN}${dns_ip}${NC}"
+        echo -e "     ${DIM}Apps that use socks5h (remote DNS) resolve names on the server.${NC}"
     else
-        echo -e "     ${DIM}DNS leak check endpoint unreachable or timed out.${NC}"
+        echo -e "     ${DIM}DNS check endpoint unreachable or timed out.${NC}"
     fi
     echo ""
 }
@@ -5803,11 +3341,11 @@ check_proxy_routing() {
 manage_ip_ban() {
     local action="$1"
     local target_ip="$2"
-    
+
     if [ -z "$action" ]; then
         echo ""
         echo -e "${CYAN}═══════════════════════════════════════════════════════════════${NC}"
-        echo -e "${BOLD}  IP BAN & ALLOWLIST MANAGER${NC}"
+        echo -e "${BOLD}  IP BAN MANAGER${NC}"
         echo -e "${CYAN}═══════════════════════════════════════════════════════════════${NC}"
         echo ""
         echo "  1. Ban an IP address (Drop traffic)"
@@ -5815,6 +3353,7 @@ manage_ip_ban() {
         echo "  3. List currently banned IPs"
         echo "  b. Back"
         echo ""
+        local ban_choice
         read -p "  Choice: " ban_choice < /dev/tty || return
         case "$ban_choice" in
             1)
@@ -5834,38 +3373,41 @@ manage_ip_ban() {
         esac
     fi
 
-    if [ "$action" = "list" ]; then
+    if [ "$action" = "list" ] || [ "$target_ip" = "list" ] || [ -z "$target_ip" ]; then
         echo ""
-        echo -e "  ${YELLOW}Currently blocked IPs (iptables / firewalld):${NC}"
+        echo -e "  ${YELLOW}Currently blocked IPs:${NC}"
         if _is_firewalld_active; then
-            firewall-cmd --direct --get-all-rules 2>/dev/null | grep -i "DROP\|REJECT" || echo "  No direct DROP rules found in firewalld."
+            firewall-cmd --direct --get-all-rules 2>/dev/null | grep -E "INPUT.* -s .*DROP" || echo "  None."
         elif command -v iptables &>/dev/null; then
-            iptables -L INPUT -v -n 2>/dev/null | grep -i "DROP\|REJECT" || echo "  No DROP rules found in iptables INPUT chain."
+            iptables -S INPUT 2>/dev/null | grep -E -- "-s .*-j DROP" || echo "  None."
         fi
         echo ""
         return
     fi
 
-    if [[ ! "$target_ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-        log_error "Invalid IPv4 address format: $target_ip"
+    if ! _validate_ip "$target_ip"; then
+        log_error "Invalid IPv4 address: ${target_ip:-(empty)}"
         return 1
     fi
 
+    local _tagged="-s $target_ip -m comment --comment paqctl-ban -j DROP"
     if [ "$action" = "ban" ]; then
-        log_info "Banning IP $target_ip..."
-        if _is_firewalld_active; then
-            firewall-cmd --direct --add-rule ipv4 filter INPUT 0 -s "$target_ip" -j DROP 2>/dev/null || true
-        elif command -v iptables &>/dev/null; then
-            iptables -I INPUT -s "$target_ip" -j DROP 2>/dev/null || true
+        # shellcheck disable=SC2086
+        if _rule check ipv4 filter INPUT $_tagged; then
+            log_info "IP $target_ip is already banned."
+        elif _rule add ipv4 filter INPUT $_tagged; then
+            log_success "IP $target_ip is banned: normal connections to this machine are dropped."
+        else
+            log_error "Could not add the firewall rule."
+            return 1
         fi
-        log_success "IP $target_ip has been banned (DROP)."
+        log_warn "A ban does not stop tunnel clients: the tunnel reads packets before the firewall does."
+        log_warn "To lock out a tunnel client, change the key: sudo paqctl rotate-key"
     elif [ "$action" = "unban" ]; then
-        log_info "Unbanning IP $target_ip..."
-        if _is_firewalld_active; then
-            firewall-cmd --direct --remove-rule ipv4 filter INPUT 0 -s "$target_ip" -j DROP 2>/dev/null || true
-        elif command -v iptables &>/dev/null; then
-            iptables -D INPUT -s "$target_ip" -j DROP 2>/dev/null || true
-        fi
+        # shellcheck disable=SC2086
+        _rule remove ipv4 filter INPUT $_tagged
+        # Rules from older versions have no comment
+        _rule remove ipv4 filter INPUT -s "$target_ip" -j DROP
         log_success "IP $target_ip has been unbanned."
     fi
 }
@@ -5878,38 +3420,46 @@ rotate_key() {
     echo ""
     _load_settings
     if [ "$ROLE" != "server" ]; then
-        log_warn "Key rotation is typically performed on the server. On clients, use 'Change configuration' or 'Config Import'."
+        log_warn "Key rotation is performed on the server. On clients, use 'Change configuration' or 'Config Import'."
         return 1
     fi
     echo -e "  ${YELLOW}⚠️ WARNING: Rotating the encryption key / auth code will disconnect${NC}"
     echo -e "  ${YELLOW}   all currently connected clients until they update their key!${NC}"
     echo ""
+    local confirm=""
     read -p "  Are you sure you want to rotate credentials? [y/N]: " confirm < /dev/tty || return
     [[ ! "$confirm" =~ ^[yY]$ ]] && { log_info "Rotation cancelled."; return; }
 
+    local _new _name _old_key="$ENCRYPTION_KEY" _old_auth="$GFK_AUTH_CODE" _ok=true
     if [ "$BACKEND" = "gfw-knocker" ]; then
-        local new_code=$(openssl rand -hex 8 2>/dev/null || echo "gfk$(date +%s)")
-        log_info "Generating new GFK Auth Code: $new_code"
-        _safe_update_setting "GFK_AUTH_CODE" "$new_code" "$INSTALL_DIR/settings.conf"
-        export GFK_AUTH_CODE="$new_code"
-        stop_gfk_backend
-        start_gfk_backend
-        log_success "GFK Auth Code rotated successfully!"
-        echo -e "  ${GREEN}${BOLD}New Auth Code: ${new_code}${NC}"
+        _name="Auth Code"
+        _new=$(openssl rand -hex 8 2>/dev/null)
     else
-        local new_key=$("$INSTALL_DIR/bin/paqet" secret 2>/dev/null || openssl rand -base64 32 2>/dev/null | tr -d '=+/' | head -c 32)
-        log_info "Generating new Paqet Encryption Key: $new_key"
-        _safe_update_setting "ENCRYPTION_KEY" "$new_key" "$INSTALL_DIR/settings.conf"
-        export ENCRYPTION_KEY="$new_key"
-        if [ -f "$INSTALL_DIR/config.yaml" ]; then
-            sed -i "s/^key:.*/key: \"$new_key\"/" "$INSTALL_DIR/config.yaml" 2>/dev/null || true
-        fi
-        stop_paqet_backend || true
-        start_paqet_backend || true
-        log_success "Paqet Encryption Key rotated successfully!"
-        echo -e "  ${GREEN}${BOLD}New Encryption Key: ${new_key}${NC}"
+        _name="Encryption Key"
+        _new=$(_new_paqet_key)
     fi
-    echo ""
+    if [ ${#_new} -lt 16 ]; then
+        log_error "Could not generate a new key. Nothing was changed."
+        return 1
+    fi
+    if [ "$BACKEND" = "gfw-knocker" ]; then
+        GFK_AUTH_CODE="$_new"
+        generate_gfk_config || _ok=false
+    else
+        ENCRYPTION_KEY="$_new"
+        generate_paqet_yaml "$INSTALL_DIR/config.yaml" || _ok=false
+    fi
+    if [ "$_ok" = false ] || ! save_settings; then
+        ENCRYPTION_KEY="$_old_key"; GFK_AUTH_CODE="$_old_auth"
+        log_error "Rotation failed. The old key is still active."
+        return 1
+    fi
+    if _backend_running "$BACKEND"; then
+        _restart_backend "$BACKEND" || return 1
+    fi
+    log_success "${_name} rotated. The old one no longer works."
+    echo -e "  ${GREEN}${BOLD}New ${_name}: ${_new}${NC}"
+    export_config_string
 }
 
 system_cleanup() {
@@ -5918,22 +3468,13 @@ system_cleanup() {
     echo -e "${BOLD}  SYSTEM MAINTENANCE & CLEANUP${NC}"
     echo -e "${CYAN}═══════════════════════════════════════════════════════════════${NC}"
     echo ""
-    log_info "Cleaning up archived logs and temporary system files..."
-    if command -v journalctl &>/dev/null; then
-        journalctl --vacuum-time=7d 2>/dev/null || true
-        log_success "Systemd journal logs older than 7 days vacuumed."
-    fi
-    if [ -d "/var/log" ]; then
-        rm -f /var/log/paqctl*.gz /var/log/paqctl*.old 2>/dev/null || true
-        log_success "Old compressed log archives removed."
-    fi
-    rm -f /tmp/paqctl* /tmp/.tg_curl* 2>/dev/null || true
-    log_success "Temporary cache and socket files cleaned."
-    
-    if command -v sync &>/dev/null; then
-        sync && echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true
-        log_success "PageCache, dentries, and inodes freed."
-    fi
+    log_info "Cleaning up paqctl logs and temporary files..."
+    rm -f /var/log/paqctl*.gz /var/log/paqctl*.old /var/log/paqet-backend*.gz /var/log/gfk-backend*.gz 2>/dev/null || true
+    rm -f /tmp/paqctl-update-* /tmp/paqet-download-* "$INSTALL_DIR"/.tg_curl.* 2>/dev/null || true
+    rm -rf /tmp/paqet-extract-* /tmp/paqet-update-* 2>/dev/null || true
+    log_success "Old paqctl log archives and temporary files removed."
+
+    sync && echo 3 > /proc/sys/vm/drop_caches 2>/dev/null && log_success "PageCache, dentries, and inodes freed."
     echo ""
     log_success "System cleanup completed!"
     echo ""
@@ -5946,33 +3487,37 @@ export_config_string() {
     echo -e "${CYAN}═══════════════════════════════════════════════════════════════${NC}"
     echo ""
     _load_settings
-    local _ip="${REMOTE_SERVER:-${LOCAL_IP:-$(curl -s --max-time 3 https://api.ipify.org 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}' || echo 'unknown')}}"
+    local raw_str _proto _ip
     if [ "$BACKEND" = "gfw-knocker" ]; then
-        local raw_str="gfk|${GFK_SERVER_IP:-$_ip}|${GFK_AUTH_CODE}|${GFK_PORT_MAPPINGS:-14000:443}|${GFK_SOCKS_VIO_PORT:-14000}"
-        local b64=$(echo -n "$raw_str" | base64 | tr -d '\r\n')
+        _proto="gfk"
+        _ip="$GFK_SERVER_IP"
+        [ "$ROLE" = "server" ] && _ip=$(_public_ip "$_ip")
+        raw_str="gfk|${_ip}|${GFK_AUTH_CODE}|${GFK_PORT_MAPPINGS:-14000:443}|$(_gfk_socks_port)"
+        # Only added when needed, so older versions can still read the usual string
+        local _extra="${GFK_VIO_PORT:-45000}|${GFK_QUIC_PORT:-25000}|${GFK_TCP_FLAGS:-AP}|${KCP_MTU:-1200}"
+        [ "$_extra" = "45000|25000|AP|1200" ] || raw_str="${raw_str}|${_extra}"
         echo -e "  ${BOLD}Shareable GFK Client String:${NC}"
-        echo -e "  ${GREEN}gfk://${b64}${NC}"
     else
+        _proto="paqet"
         local port="${LISTEN_PORT:-8443}"
-        if [[ "$_ip" =~ ^([0-9a-zA-Z\.\-_]+|\[[0-9a-fA-F:]+\]):([0-9]+)$ ]]; then
-            port="${BASH_REMATCH[2]}"
-            _ip="${BASH_REMATCH[1]}"
+        if [ "$ROLE" = "server" ]; then
+            _ip=$(_public_ip "$LOCAL_IP")
+        else
+            _ip="${REMOTE_SERVER%:*}"
+            port="${REMOTE_SERVER##*:}"
         fi
-        local key="${ENCRYPTION_KEY}"
-        if [ -z "$key" ] && [ -f "$INSTALL_DIR/config.yaml" ]; then
-            key=$(grep -E "^key:" "$INSTALL_DIR/config.yaml" 2>/dev/null | awk '{print $2}' | tr -d '"' || echo "")
+        if [ -z "$ENCRYPTION_KEY" ]; then
+            log_error "No encryption key found. Run: sudo paqctl config"
+            return 1
         fi
-        local _mtu="${KCP_MTU:-}"
-        if [ -z "$_mtu" ] && [ -f "$INSTALL_DIR/config.yaml" ]; then
-            _mtu=$(grep -E "^mtu:" "$INSTALL_DIR/config.yaml" 2>/dev/null | awk '{print $2}' | tr -d '"' || echo "")
-        fi
-        _mtu="${_mtu:-1350}"
-        local raw_str="paqet|${_ip}|${port}|${key}|${SOCKS_PORT:-1080}|${ROUTING_MODE:-socks5}|${FORWARD_PORT:-14000}|${FORWARD_TARGET:-127.0.0.1:80}|${KCP_PROFILE:-standard}|${_mtu}"
-        local b64=$(echo -n "$raw_str" | base64 | tr -d '\r\n')
+        raw_str="paqet|${_ip}|${port}|${ENCRYPTION_KEY}|${SOCKS_PORT:-1080}|${ROUTING_MODE:-socks5}|${FORWARD_PORT:-14000}|${FORWARD_TARGET:-127.0.0.1:80}|${KCP_PROFILE:-standard}|${KCP_MTU:-1200}"
         echo -e "  ${BOLD}Shareable Paqet Client String (v2 format):${NC}"
-        echo -e "  ${GREEN}paqet://${b64}${NC}"
     fi
+    echo -e "  ${GREEN}${_proto}://$(printf '%s' "$raw_str" | base64 | tr -d '\r\n')${NC}"
     echo ""
+    if [ "$_proto" = "paqet" ]; then
+        echo -e "  paqet version here: ${BOLD}$(_installed_paqet_version)${NC} ${YELLOW}(clients must run the same version)${NC}"
+    fi
     echo -e "  ${DIM}You can copy this string and use 'Import Config' on client devices.${NC}"
     echo ""
 }
@@ -5983,103 +3528,92 @@ import_config_string() {
     echo -e "${BOLD}  CONFIG IMPORT FROM STRING${NC}"
     echo -e "${CYAN}═══════════════════════════════════════════════════════════════${NC}"
     echo ""
-    read -p "  Paste config string (paqet://... or gfk://...): " input_str < /dev/tty || return
-    [ -z "$input_str" ] && return
-    
-    local proto="${input_str%%://*}"
-    local b64="${input_str#*://}"
-    local decoded=$(echo "$b64" | base64 -d 2>/dev/null || echo "$b64" | base64 -D 2>/dev/null || echo "")
-    
-    if [ -z "$decoded" ]; then
-        log_error "Invalid or corrupted base64 config string."
+    _load_settings
+    if [ "$ROLE" = "server" ]; then
+        log_error "This machine is a server. Import the string on the client, or change the role first: sudo paqctl config"
         return 1
     fi
-    
+    local input_str
+    read -r -p "  Paste config string (paqet://... or gfk://...): " input_str < /dev/tty || return
+    input_str="${input_str//[[:space:]]/}"
+    [ -z "$input_str" ] && return
+
+    local proto="${input_str%%://*}" b64 decoded
+    if [ "$proto" != "paqet" ] && [ "$proto" != "gfk" ]; then
+        log_error "Unknown string (expected paqet:// or gfk://)"
+        return 1
+    fi
+    b64=$(printf '%s' "${input_str#*://}" | tr -d '=' | tr '_-' '/+')
+    while [ $(( ${#b64} % 4 )) -ne 0 ]; do b64="${b64}="; done
+    decoded=$(printf '%s' "$b64" | base64 -d 2>/dev/null | tr -d '\0')
+    if [[ "$decoded" != "$proto|"* ]] || [[ "$decoded" == *$'\n'* ]]; then
+        log_error "Invalid or corrupted config string."
+        return 1
+    fi
+
+    local _f
+    IFS='|' read -r -a _f <<< "$decoded"
     if [ "$proto" = "paqet" ]; then
-        local _ip _port _key _socks _rmode _fport _ftgt _profile
-        local p1 p2 p3 p4 p5 p6 p7 p8
-        IFS='|' read -r _p p1 p2 p3 p4 p5 p6 p7 p8 p9 <<< "$decoded"
-        if [ "$_p" != "paqet" ] || [ -z "$p1" ] || [ -z "$p2" ]; then
-            log_error "Invalid paqet string format."
+        if ! _paqet_installed; then
+            log_error "This string needs the paqet backend, which is not installed here."
             return 1
         fi
-        if [[ "$p1" =~ ^([0-9a-zA-Z\.\-_]+|\[[0-9a-fA-F:]+\]):([0-9]+)$ ]]; then
-            # 8-part or 9-part combined format: paqet|IP:PORT|KEY|SOCKS|RMODE|FPORT|FTGT|PROF|MTU
-            _ip="${BASH_REMATCH[1]}"
-            _port="${BASH_REMATCH[2]}"
-            _key="$p2"
-            _socks="${p3:-1080}"
-            _rmode="${p4:-socks5}"
-            _fport="${p5:-14000}"
-            _ftgt="${p6:-127.0.0.1:80}"
-            _profile="${p7:-standard}"
-            _mtu="${p8:-1350}"
-        else
-            # 9-part or 10-part separate format: paqet|IP|PORT|KEY|SOCKS|RMODE|FPORT|FTGT|PROF|MTU
-            _ip="$p1"
-            _port="$p2"
-            _key="$p3"
-            _socks="${p4:-1080}"
-            _rmode="${p5:-socks5}"
-            _fport="${p6:-14000}"
-            _ftgt="${p7:-127.0.0.1:80}"
-            _profile="${p8:-standard}"
-            _mtu="${p9:-1350}"
+        # Old strings hold IP:PORT in one field
+        [[ "${_f[1]}" =~ :[0-9]+$ ]] && [[ "${_f[1]}" != *: ]] && _validate_hostport "${_f[1]}" && \
+            _f=("paqet" "${_f[1]%:*}" "${_f[1]##*:}" "${_f[@]:2}")
+        local _server="${_f[1]}:${_f[2]}" _key="${_f[3]}" _socks="${_f[4]:-1080}" _rmode="${_f[5]:-socks5}"
+        local _fport="${_f[6]:-14000}" _ftgt="${_f[7]:-127.0.0.1:80}" _profile="${_f[8]:-standard}" _mtu="${_f[9]:-1200}"
+        if ! _validate_hostport "$_server" || ! _validate_secret "$_key" || ! _validate_port "$_socks" || \
+           ! [[ "$_rmode" =~ ^(socks5|forward)$ ]] || ! _validate_port "$_fport" || ! _validate_hostport "$_ftgt" || \
+           ! [[ "$_profile" =~ ^(standard|highloss|cdntunnel|gaming)$ ]] || \
+           ! [[ "$_mtu" =~ ^[0-9]{3,4}$ ]] || [ "$_mtu" -lt 500 ] || [ "$_mtu" -gt 1500 ]; then
+            log_error "The config string contains an invalid value. Nothing was changed."
+            return 1
         fi
-        log_info "Importing Paqet Client Config (Server: $_ip:$_port)..."
-        _safe_update_setting "REMOTE_SERVER" "$_ip:$_port" "$INSTALL_DIR/settings.conf"
-        _safe_update_setting "LISTEN_PORT" "$_port" "$INSTALL_DIR/settings.conf"
-        _safe_update_setting "ENCRYPTION_KEY" "$_key" "$INSTALL_DIR/settings.conf"
-        [ -n "$_socks" ] && _safe_update_setting "SOCKS_PORT" "$_socks" "$INSTALL_DIR/settings.conf"
-        [ -n "$_rmode" ] && _safe_update_setting "ROUTING_MODE" "$_rmode" "$INSTALL_DIR/settings.conf"
-        [ -n "$_fport" ] && _safe_update_setting "FORWARD_PORT" "$_fport" "$INSTALL_DIR/settings.conf"
-        [ -n "$_ftgt" ] && _safe_update_setting "FORWARD_TARGET" "$_ftgt" "$INSTALL_DIR/settings.conf"
-        [ -n "$_profile" ] && _safe_update_setting "KCP_PROFILE" "$_profile" "$INSTALL_DIR/settings.conf"
-        if [ -n "$_mtu" ]; then
-            local _curr_mtu=$(grep -E "^KCP_MTU=" "$INSTALL_DIR/settings.conf" 2>/dev/null | cut -d'=' -f2 | tr -d '"' || echo "")
-            if [ -n "$_curr_mtu" ] && [ "$_curr_mtu" -gt 0 ] 2>/dev/null && [ "$_curr_mtu" -lt "$_mtu" ] 2>/dev/null; then
-                log_info "Preserving local lower MTU (${_curr_mtu}) over imported server MTU (${_mtu}) to prevent local link overflow."
-                _mtu="$_curr_mtu"
-            fi
-            _safe_update_setting "KCP_MTU" "$_mtu" "$INSTALL_DIR/settings.conf"
+        log_info "Importing Paqet Client Config (Server: $_server)..."
+        if [[ "${KCP_MTU:-}" =~ ^[0-9]+$ ]] && [ "$KCP_MTU" -gt 0 ] && [ "$KCP_MTU" -lt "$_mtu" ]; then
+            log_info "Keeping the lower local MTU (${KCP_MTU}) instead of ${_mtu}. Set it on the server too if downloads fail."
+            _mtu="$KCP_MTU"
         fi
-
-        REMOTE_SERVER="$_ip:$_port"; LISTEN_PORT="$_port"; ENCRYPTION_KEY="$_key"
-        [ -n "$_socks" ] && SOCKS_PORT="$_socks"
-        [ -n "$_rmode" ] && ROUTING_MODE="$_rmode"
-        [ -n "$_fport" ] && FORWARD_PORT="$_fport"
-        [ -n "$_ftgt" ] && FORWARD_TARGET="$_ftgt"
-        [ -n "$_profile" ] && KCP_PROFILE="$_profile"
-        [ -n "$_mtu" ] && KCP_MTU="$_mtu"
+        local _profile_mtu
+        _apply_kcp_profile "$_profile"
+        REMOTE_SERVER="$_server"; ENCRYPTION_KEY="$_key"; SOCKS_PORT="$_socks"; KCP_MTU="$_mtu"
+        ROUTING_MODE="$_rmode"; FORWARD_PORT="$_fport"; FORWARD_TARGET="$_ftgt"
 
         if [ -z "$INTERFACE" ] || [ -z "$LOCAL_IP" ] || [ -z "$GATEWAY_MAC" ]; then
             detect_network
-            [ -n "$DETECTED_IFACE" ] && INTERFACE="$DETECTED_IFACE" && _safe_update_setting "INTERFACE" "$INTERFACE" "$INSTALL_DIR/settings.conf"
-            [ -n "$DETECTED_IP" ] && LOCAL_IP="$DETECTED_IP" && _safe_update_setting "LOCAL_IP" "$LOCAL_IP" "$INSTALL_DIR/settings.conf"
-            [ -n "$DETECTED_GW_MAC" ] && GATEWAY_MAC="$DETECTED_GW_MAC" && _safe_update_setting "GATEWAY_MAC" "$GATEWAY_MAC" "$INSTALL_DIR/settings.conf"
+            INTERFACE="${DETECTED_IFACE:-$INTERFACE}"
+            LOCAL_IP="${DETECTED_IP:-$LOCAL_IP}"
+            GATEWAY_MAC="${DETECTED_GW_MAC:-$GATEWAY_MAC}"
         fi
-
-        generate_paqet_yaml "$INSTALL_DIR/config.yaml"
+        generate_paqet_yaml "$INSTALL_DIR/config.yaml" || { _load_settings; return 1; }
+        save_settings || return 1
         log_success "Paqet client configuration imported! Restarting service..."
-        stop_paqet_backend || true; start_paqet_backend || true
-    elif [ "$proto" = "gfk" ]; then
-        IFS='|' read -r _p _ip _auth _map _socks <<< "$decoded"
-        if [ "$_p" != "gfk" ] || [ -z "$_ip" ] || [ -z "$_auth" ]; then
-            log_error "Invalid gfk string format."
+        echo -e "  paqet version here: ${BOLD}$(_installed_paqet_version)${NC} ${YELLOW}(the server must run the same version)${NC}"
+        _restart_backend paqet
+    else
+        if ! _gfk_installed; then
+            log_error "This string needs the gfw-knocker backend, which is not installed here."
             return 1
         fi
+        local _ip="${_f[1]}" _auth="${_f[2]}" _map="${_f[3]:-14000:443}"
+        local _socks="${_f[4]:-${_map%%:*}}" _vio="${_f[5]:-45000}" _quic="${_f[6]:-25000}" _flags="${_f[7]:-AP}" _mtu="${_f[8]:-1200}"
+        if ! _validate_ip "$_ip" || ! _validate_secret "$_auth" || ! _validate_mappings "$_map" || ! _validate_port "$_socks" || \
+           ! _validate_port "$_vio" || ! _validate_port "$_quic" || ! _validate_gfk_flags "$_flags" || \
+           ! [[ "$_mtu" =~ ^[0-9]{3,4}$ ]] || [ "$_mtu" -gt 1500 ]; then
+            log_error "The config string contains an invalid value. Nothing was changed."
+            return 1
+        fi
+        # Older versions always wrote 14000 here, also when no mapping used it
+        [[ ",$_map," == *",${_socks}:"* ]] || _socks="${_map%%:*}"
         log_info "Importing GFK Client Config (Server: $_ip)..."
-        _safe_update_setting "GFK_SERVER_IP" "$_ip" "$INSTALL_DIR/settings.conf"
-        _safe_update_setting "GFK_AUTH_CODE" "$_auth" "$INSTALL_DIR/settings.conf"
-        [ -n "$_map" ] && _safe_update_setting "GFK_PORT_MAPPINGS" "$_map" "$INSTALL_DIR/settings.conf"
-        [ -n "$_socks" ] && _safe_update_setting "GFK_SOCKS_VIO_PORT" "$_socks" "$INSTALL_DIR/settings.conf"
-        _load_settings
-        generate_gfk_config 2>/dev/null || true
+        GFK_SERVER_IP="$_ip"; GFK_AUTH_CODE="$_auth"; GFK_PORT_MAPPINGS="$_map"; GFK_SOCKS_VIO_PORT="$_socks"
+        GFK_VIO_PORT="$_vio"; GFK_QUIC_PORT="$_quic"; GFK_TCP_FLAGS="$_flags"
+        if ! [[ "${KCP_MTU:-}" =~ ^[0-9]+$ ]] || [ "$_mtu" -lt "$KCP_MTU" ]; then KCP_MTU="$_mtu"; fi
+        generate_gfk_config || { _load_settings; return 1; }
+        save_settings || return 1
         log_success "GFK client configuration imported! Restarting service..."
-        stop_gfk_backend || true; start_gfk_backend || true
-    else
-        log_error "Unknown protocol prefix: $proto (expected paqet:// or gfk://)"
-        return 1
+        _restart_backend gfw-knocker
     fi
     echo ""
 }
@@ -6148,9 +3682,9 @@ telegram_get_chat_id() {
 import json,sys
 try:
     d=json.loads(sys.stdin.read())
-    msgs=d.get('result',[])
-    if msgs:
-        print(msgs[-1]['message']['chat']['id'])
+    ids=[u['message']['chat']['id'] for u in d.get('result',[]) if 'message' in u]
+    if ids:
+        print(ids[-1])
 except: pass
 " <<< "$response" 2>/dev/null)
     fi
@@ -6165,76 +3699,44 @@ except: pass
 }
 
 telegram_build_report() {
-    local report="📊 *Paqet Status Report*"
-    report+=$'\n'
-    report+="🕐 $(date '+%Y-%m-%d %H:%M %Z')"
-    report+=$'\n\n'
+    local report="📊 *${BACKEND} Status Report*"$'\n'
+    report+="🕐 $(date '+%Y-%m-%d %H:%M %Z')"$'\n\n'
 
-    if is_running; then
-        report+="✅ Status: Running"
+    if _backend_running "$BACKEND"; then
+        report+="✅ Status: Running"$'\n'
     else
-        report+="❌ Status: Stopped"
+        report+="❌ Status: Stopped"$'\n'
     fi
-    report+=$'\n'
-    report+="📡 Role: ${ROLE}"
-    report+=$'\n'
-    report+="📦 Version: ${PAQET_VERSION}"
-    report+=$'\n'
-
-    if [ "$ROLE" = "server" ]; then
-        report+="🔌 Port: ${LISTEN_PORT}"
-        report+=$'\n'
-        if iptables -t raw -C PREROUTING -p tcp --dport "$LISTEN_PORT" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null; then
-            report+="🛡 Firewall: Rules active"
+    report+="📡 Role: ${ROLE}"$'\n'
+    if [ "$BACKEND" = "gfw-knocker" ]; then
+        report+="🔌 VIO port: ${GFK_VIO_PORT:-45000}"$'\n'
+    else
+        report+="📦 Version: $(_installed_paqet_version)"$'\n'
+        if [ "$ROLE" = "server" ]; then
+            report+="🔌 Port: ${LISTEN_PORT}"$'\n'
         else
-            report+="⚠️ Firewall: Rules missing"
-        fi
-    else
-        report+="🔗 Server: ${REMOTE_SERVER}"
-        report+=$'\n'
-        report+="🧦 SOCKS: port ${SOCKS_PORT}"
-    fi
-    report+=$'\n'
-
-    # Uptime
-    if is_running && command -v systemctl &>/dev/null && [ -d /run/systemd/system ]; then
-        local started
-        started=$(systemctl show paqctl.service --property=ActiveEnterTimestamp 2>/dev/null | cut -d= -f2)
-        if [ -n "$started" ]; then
-            local started_ts
-            started_ts=$(date -d "$started" +%s 2>/dev/null || echo 0)
-            if [ "$started_ts" -gt 0 ] 2>/dev/null; then
-                local now=$(date +%s)
-                local up=$((now - started_ts))
-                local days=$((up / 86400))
-                local hours=$(( (up % 86400) / 3600 ))
-                local mins=$(( (up % 3600) / 60 ))
-                if [ "$days" -gt 0 ]; then
-                    report+="⏱ Uptime: ${days}d ${hours}h ${mins}m"
-                else
-                    report+="⏱ Uptime: ${hours}h ${mins}m"
-                fi
-                report+=$'\n'
+            report+="🔗 Server: $(escape_telegram_markdown "$REMOTE_SERVER")"$'\n'
+            if [ "${ROUTING_MODE:-socks5}" = "forward" ]; then
+                report+="↪️ Forward: port ${FORWARD_PORT}"$'\n'
+            else
+                report+="🧦 SOCKS: port ${SOCKS_PORT}"$'\n'
             fi
         fi
     fi
-
-    # CPU/RAM
-    local pid
-    if [ "$BACKEND" = "gfw-knocker" ]; then
-        pid=$(pgrep -f "mainserver.py|mainclient.py" 2>/dev/null | head -1)
-    else
-        pid=$(pgrep -f "paqet run -c" 2>/dev/null | head -1)
-    fi
-    if [ -n "$pid" ]; then
-        local cpu_mem
-        cpu_mem=$(ps -p "$pid" -o %cpu=,%mem= 2>/dev/null | head -1)
-        if [ -n "$cpu_mem" ]; then
-            local cpu=$(echo "$cpu_mem" | awk '{print $1}')
-            local mem=$(echo "$cpu_mem" | awk '{print $2}')
-            report+="💻 CPU: ${cpu}% | RAM: ${mem}%"
-            report+=$'\n'
+    if [ -n "$(_firewall_rules)" ]; then
+        if _firewall_ok; then
+            report+="🛡 Firewall: Rules active"$'\n'
+        else
+            report+="⚠️ Firewall: Rules missing"$'\n'
         fi
+    fi
+
+    local pid cpu_mem
+    pid=$(_backend_pid "$BACKEND")
+    if [ -n "$pid" ]; then
+        report+="⏱ Uptime: $(_process_uptime "$pid")"$'\n'
+        cpu_mem=$(ps -p "$pid" -o %cpu=,%mem= 2>/dev/null | head -1)
+        [ -n "$cpu_mem" ] && report+="💻 CPU: $(echo "$cpu_mem" | awk '{print $1}')% | RAM: $(echo "$cpu_mem" | awk '{print $2}')%"$'\n'
     fi
 
     echo "$report"
@@ -6304,12 +3806,14 @@ ${report}"
 telegram_generate_notify_script() {
     local script_path="$INSTALL_DIR/paqctl-telegram.sh"
     local _tmp
-    _tmp=$(mktemp "${script_path}.XXXXXXXX")
+    _tmp=$(mktemp "${script_path}.XXXXXXXX") || { log_error "Failed to create temp file"; return 1; }
     cat > "$_tmp" << 'TGSCRIPT'
 #!/bin/bash
 # paqctl Telegram notification daemon
 
 INSTALL_DIR="REPLACE_ME_INSTALL_DIR"
+GFK_DIR="$INSTALL_DIR/gfk"
+is_running() { [ -n "$(get_main_pid)" ]; }
 
 # Safe settings loader - parses key=value with validation
 _load_settings() {
@@ -6416,6 +3920,11 @@ get_main_pid() {
     fi
 }
 
+version_line() {
+    [ "$BACKEND" = "gfw-knocker" ] || printf 'paqet %s | ' "${PAQET_VERSION:-unknown}"
+    echo "paqctl ${PAQCTL_VERSION:-unknown}"
+}
+
 build_report() {
     local report="📊 *${BACKEND} Status Report*"$'\n'
     report+="🕐 $(date '+%Y-%m-%d %H:%M %Z')"$'\n\n'
@@ -6425,7 +3934,7 @@ build_report() {
         report+="❌ Status: Stopped"
     fi
     report+=$'\n'"📡 Role: ${ROLE:-unknown}"$'\n'
-    report+="📦 Version: ${PAQET_VERSION:-unknown}"$'\n'
+    report+="📦 Version: $(version_line)"$'\n'
     local pid=$(get_main_pid)
     if [ -n "$pid" ]; then
         local cpu_mem=$(ps -p "$pid" -o %cpu=,%mem= 2>/dev/null | head -1)
@@ -6466,7 +3975,8 @@ try:
         txt=r.get('message',{}).get('text','').replace('|','')
         cid=str(r.get('message',{}).get('chat',{}).get('id',''))
         if cid==chat_id and txt.startswith('/'):
-            print(f'{uid}|{txt}')
+            print(f'{uid}|{txt.splitlines()[0]}')
+        else: print(f'{uid}|')
 except: pass
 " "$_safe_chat_id" <<< "$response" 2>/dev/null)
 
@@ -6475,36 +3985,44 @@ except: pass
             # Validate uid is numeric
             [[ "$uid" =~ ^[0-9]+$ ]] || continue
             LAST_UPDATE_ID=$((uid + 1))
-            cmd="${cmd%% *}"  # strip arguments, match command only
+            [ -z "$cmd" ] && continue
+            cmd="${cmd%% *}"; cmd="${cmd%%@*}"  # strip arguments and @botname
 
             # Rate limiting
             local _now
             _now=$(date +%s)
             if [ $((_now - LAST_COMMAND_TIME)) -lt $COMMAND_COOLDOWN ]; then
-                continue
+                sleep $((COMMAND_COOLDOWN - _now + LAST_COMMAND_TIME))
             fi
-            LAST_COMMAND_TIME=$_now
+            LAST_COMMAND_TIME=$(date +%s)
 
             case "$cmd" in
                 /status)  send_message "$(build_report)" ;;
-                /health)  send_message "$(/usr/local/bin/paqctl health 2>&1 | head -30)" ;;
-                /restart) /usr/local/bin/paqctl restart 2>&1; send_message "🔄 Service restarted" ;;
-                /stop)    /usr/local/bin/paqctl stop 2>&1; send_message "⏹ Service stopped" ;;
-                /start)   /usr/local/bin/paqctl start 2>&1; send_message "▶️ Service started" ;;
-                /version) send_message "📦 Version: ${PAQET_VERSION:-unknown} | paqctl: ${PAQCTL_VERSION:-unknown}" ;;
+                /health)  send_message "$(escape_telegram_markdown "$(/usr/local/bin/paqctl health 2>&1 | sed $'s/\033\\[[0-9;]*m//g' | head -40)")" ;;
+                /restart) if /usr/local/bin/paqctl restart 2>&1; then send_message "🔄 Service restarted"; else send_message "❌ Restart failed. Check: sudo paqctl logs"; fi ;;
+                /stop)    if /usr/local/bin/paqctl stop 2>&1; then send_message "⏹ Service stopped"; else send_message "❌ Stop failed"; fi ;;
+                /start)   if /usr/local/bin/paqctl start 2>&1; then send_message "▶️ Service started"; else send_message "❌ Start failed. Check: sudo paqctl logs"; fi ;;
+                /version) send_message "📦 Version: $(version_line)" ;;
                 /config|/info)
-                    local _ip="${REMOTE_SERVER:-${LOCAL_IP:-$(curl -s --max-time 3 https://api.ipify.org 2>/dev/null || echo 'unknown')}}"
+                    local _ip _port="${LISTEN_PORT:-8443}"
+                    if [ "$ROLE" = "client" ]; then
+                        _ip="${REMOTE_SERVER%:*}"; _port="${REMOTE_SERVER##*:}"
+                    else
+                        # Cloud servers often only have a private address on the interface
+                        _ip=$(curl -s --max-time 3 https://api.ipify.org 2>/dev/null)
+                        [[ "$_ip" =~ ^[0-9.]+$ ]] || _ip="${LOCAL_IP:-unknown}"
+                    fi
                     local _cfg="⚙️ *Connection Configuration*"$'\n\n'
                     if [ "$BACKEND" = "gfw-knocker" ]; then
                         _cfg+="🔹 *Backend:* GFW-knocker"$'\n'
                         _cfg+="🌐 *Server IP:* \`${GFK_SERVER_IP:-$_ip}\`"$'\n'
                         _cfg+="🔑 *Auth Code:* \`${GFK_AUTH_CODE:-not set}\`"$'\n'
                         _cfg+="🔌 *Port Mappings:* \`${GFK_PORT_MAPPINGS:-14000:443}\`"$'\n'
-                        _cfg+="🧦 *Client SOCKS5:* \`127.0.0.1:${GFK_SOCKS_VIO_PORT:-14000}\`"
+                        _cfg+="🧦 *Client SOCKS5:* \`127.0.0.1:${GFK_SOCKS_VIO_PORT:-${GFK_PORT_MAPPINGS%%:*}}\`"
                     else
                         _cfg+="🔹 *Backend:* Paqet"$'\n'
                         _cfg+="🌐 *Server IP:* \`$_ip\`"$'\n'
-                        _cfg+="🔌 *Port:* \`${LISTEN_PORT:-8443}\`"$'\n'
+                        _cfg+="🔌 *Port:* \`${_port}\`"$'\n'
                         _cfg+="🔑 *Key:* \`${ENCRYPTION_KEY:-not set}\`"$'\n'
                         _cfg+="🧦 *Client SOCKS5:* \`127.0.0.1:${SOCKS_PORT:-1080}\`"
                     fi
@@ -6564,7 +4082,8 @@ while true; do
         _pid=$(get_main_pid)
         if [ -n "$_pid" ]; then
             _cpu=$(ps -p "$_pid" -o %cpu= 2>/dev/null | awk '{printf "%.0f", $1}')
-            if [ "${_cpu:-0}" -gt 80 ] 2>/dev/null; then
+            if [ "${_cpu:-0}" -gt 80 ] 2>/dev/null && [ $(( $(date +%s) - ${LAST_CPU_ALERT:-0} )) -ge 3600 ]; then
+                LAST_CPU_ALERT=$(date +%s)
                 send_message "⚠️ High CPU usage: ${_cpu}%"
             fi
         fi
@@ -6615,9 +4134,15 @@ TGSCRIPT
 }
 
 setup_telegram_service() {
-    telegram_generate_notify_script
+    # The bot reads commands with python3
+    if ! command -v python3 &>/dev/null; then
+        local _py=python3
+        command -v pacman &>/dev/null && _py=python
+        _pkg_install "$_py" || log_warn "python3 is missing: reports work, but the bot ignores commands."
+    fi
+    telegram_generate_notify_script || return 1
 
-    if command -v systemctl &>/dev/null && [ -d /run/systemd/system ]; then
+    if _use_systemd; then
         cat > /etc/systemd/system/paqctl-telegram.service << EOF
 [Unit]
 Description=paqctl Telegram Notification Service
@@ -6626,6 +4151,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+KillMode=process
 ExecStart=$(command -v bash) ${INSTALL_DIR}/paqctl-telegram.sh
 Restart=on-failure
 RestartSec=10
@@ -6635,7 +4161,8 @@ WantedBy=multi-user.target
 EOF
         systemctl daemon-reload 2>/dev/null || true
         systemctl enable paqctl-telegram.service 2>/dev/null || true
-        systemctl start paqctl-telegram.service 2>/dev/null || true
+        # restart, so a changed bot token is used
+        systemctl restart paqctl-telegram.service 2>/dev/null || true
         log_success "Telegram service started"
     else
         log_warn "Systemd not available. Run the Telegram daemon manually:"
@@ -6644,11 +4171,11 @@ EOF
 }
 
 stop_telegram_service() {
-    if command -v systemctl &>/dev/null && [ -d /run/systemd/system ]; then
+    if _use_systemd; then
         systemctl stop paqctl-telegram.service 2>/dev/null || true
         systemctl disable paqctl-telegram.service 2>/dev/null || true
     fi
-    pkill -f "paqctl-telegram.sh" 2>/dev/null || true
+    pkill -f "$INSTALL_DIR/paqctl-telegram.sh" 2>/dev/null || true
     log_success "Telegram service stopped"
 }
 
@@ -6697,7 +4224,11 @@ show_telegram_menu() {
                 echo "  3. Copy the bot token"
                 echo ""
                 read -p "  Enter bot token: " input < /dev/tty || true
-                if [ -n "$input" ]; then
+                input="${input//[[:space:]]/}"
+                if [ -n "$input" ] && ! [[ "$input" =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]]; then
+                    log_error "This does not look like a bot token (example: 123456789:ABCdef...)"
+                    read -n 1 -s -r -p "  Press any key..." < /dev/tty || true
+                elif [ -n "$input" ]; then
                     TELEGRAM_BOT_TOKEN="$input"
                     echo ""
                     echo "  Now send any message to your bot in Telegram..."
@@ -6716,12 +4247,19 @@ show_telegram_menu() {
                         log_error "Could not detect chat ID. Make sure you sent a message to the bot."
                         echo ""
                         read -p "  Enter chat ID manually (or press Enter to cancel): " input < /dev/tty || true
-                        if [ -n "$input" ]; then
+                        if [[ "$input" =~ ^-?[0-9]+$ ]]; then
                             TELEGRAM_CHAT_ID="$input"
                             _safe_update_setting "TELEGRAM_BOT_TOKEN" "$TELEGRAM_BOT_TOKEN" "$INSTALL_DIR/settings.conf"
                             _safe_update_setting "TELEGRAM_CHAT_ID" "$TELEGRAM_CHAT_ID" "$INSTALL_DIR/settings.conf"
+                        else
+                            [ -n "$input" ] && log_error "A chat ID is a number. Nothing was saved."
+                            _load_settings
                         fi
                     fi
+                    if _use_systemd && systemctl is-active paqctl-telegram.service &>/dev/null; then
+                        setup_telegram_service
+                    fi
+                    read -n 1 -s -r -p "  Press any key..." < /dev/tty || true
                 fi
                 redraw=true
                 ;;
@@ -6760,6 +4298,7 @@ show_telegram_menu() {
                 echo ""
                 read -p "  Check interval in hours [1-24]: " input < /dev/tty || true
                 if [[ "$input" =~ ^[0-9]+$ ]] && [ "$input" -ge 1 ] && [ "$input" -le 24 ]; then
+                    input=$((10#$input))
                     TELEGRAM_INTERVAL="$input"
                     _safe_update_setting "TELEGRAM_INTERVAL" "$input" "$INSTALL_DIR/settings.conf"
                     log_success "Interval set to ${input}h"
@@ -6776,6 +4315,7 @@ show_telegram_menu() {
             6)
                 echo ""
                 read -p "  Server label: " input < /dev/tty || true
+                input=$(printf '%s' "$input" | tr -d '"$`\\(\000-\037')
                 if [ -n "$input" ]; then
                     TELEGRAM_SERVER_LABEL="$input"
                     _safe_update_setting "TELEGRAM_SERVER_LABEL" "$input" "$INSTALL_DIR/settings.conf"
@@ -6805,27 +4345,10 @@ show_telegram_menu() {
 #═══════════════════════════════════════════════════════════════════════
 
 switch_backend() {
-    local current_backend="${BACKEND:-paqet}"
-    local new_backend
-    if [ "$current_backend" = "paqet" ]; then
-        new_backend="gfw-knocker"
-    else
-        new_backend="paqet"
-    fi
+    local current_backend="${BACKEND:-paqet}" new_backend="paqet"
+    [ "$current_backend" = "paqet" ] && new_backend="gfw-knocker"
 
-    # Check if the other backend is installed
-    local other_installed=false
-    if [ "$new_backend" = "gfw-knocker" ]; then
-        if [ "$ROLE" = "server" ]; then
-            [ -d "$GFK_DIR" ] && [ -f "$GFK_DIR/quic_server.py" ] && other_installed=true
-        else
-            [ -d "$GFK_DIR" ] && [ -f "$GFK_DIR/quic_client.py" ] && other_installed=true
-        fi
-    else
-        [ -f "$INSTALL_DIR/bin/paqet" ] && other_installed=true
-    fi
-
-    if [ "$other_installed" = false ]; then
+    if ! _both_installed; then
         echo ""
         echo -e "${YELLOW}${new_backend} is not installed.${NC}"
         echo ""
@@ -6842,47 +4365,32 @@ switch_backend() {
     echo "  - Stop ${current_backend}"
     echo "  - Start ${new_backend}"
     echo ""
+    local confirm=""
     read -p "  Proceed? [y/N]: " confirm < /dev/tty || true
     [[ "$confirm" =~ ^[Yy]$ ]] || { log_info "Cancelled"; return 0; }
 
-    # Stop current
     stop_paqet
-    _remove_firewall
-
-    # Switch to new backend
     BACKEND="$new_backend"
     save_settings
-
-    # Setup firewall and start new backend
-    _apply_firewall
-    start_paqet
-
-    log_success "Switched to ${new_backend}"
+    # The marker keeps the old backend off, also after a reboot
+    if [ "$new_backend" = "gfw-knocker" ]; then
+        touch "$INSTALL_DIR/.stopped-paqet"; rm -f "$INSTALL_DIR/.stopped-gfk"
+    else
+        touch "$INSTALL_DIR/.stopped-gfk"; rm -f "$INSTALL_DIR/.stopped-paqet"
+    fi
+    _setup_service
+    if start_paqet; then
+        log_success "Switched to ${new_backend}"
+    fi
+    echo -e "  ${DIM}To run both at the same time: sudo paqctl start-all${NC}"
     read -n 1 -s -r -p "  Press any key..." < /dev/tty || true
 }
 
 install_additional_backend() {
-    local current_backend="${BACKEND:-paqet}"
-    local new_backend
-    if [ "$current_backend" = "paqet" ]; then
-        new_backend="gfw-knocker"
-    else
-        new_backend="paqet"
-    fi
+    local current_backend="${BACKEND:-paqet}" new_backend="paqet" confirm="" input _ok=true
+    [ "$current_backend" = "paqet" ] && new_backend="gfw-knocker"
 
-    # Check if already installed
-    local already_installed=false
-    if [ "$new_backend" = "gfw-knocker" ]; then
-        if [ "$ROLE" = "server" ]; then
-            [ -d "$GFK_DIR" ] && [ -f "$GFK_DIR/quic_server.py" ] && already_installed=true
-        else
-            [ -d "$GFK_DIR" ] && [ -f "$GFK_DIR/quic_client.py" ] && already_installed=true
-        fi
-    else
-        [ -f "$INSTALL_DIR/bin/paqet" ] && already_installed=true
-    fi
-
-    if [ "$already_installed" = true ]; then
+    if _both_installed; then
         echo ""
         echo -e "${GREEN}${new_backend} is already installed.${NC}"
         echo ""
@@ -6905,252 +4413,83 @@ install_additional_backend() {
 
     echo ""
     log_info "Installing ${new_backend}..."
+    local _marker=".stopped-paqet"
+    [ "$new_backend" = "gfw-knocker" ] && _marker=".stopped-gfk"
+    local was_running=false
+    is_running && was_running=true
 
     if [ "$new_backend" = "gfw-knocker" ]; then
-        # Collect GFK configuration for client role
+        echo ""
         if [ "$ROLE" = "client" ]; then
-            echo ""
             echo -e "${BOLD}GFK Client Configuration${NC}"
             echo -e "${DIM}(these must match your server settings)${NC}"
-            echo ""
-
-            echo -e "${BOLD}Server IP${NC} (server's public IP):"
-            read -p "  IP: " input < /dev/tty || true
-            if [ -z "$input" ] || ! _validate_ip "$input"; then
-                log_error "Valid server IP is required."
-                read -n 1 -s -r -p "  Press any key..." < /dev/tty || true
-                return 1
-            fi
-            GFK_SERVER_IP="$input"
-
-            echo -e "${BOLD}Server's VIO TCP port${NC} [45000] (must match server):"
-            read -p "  Port: " input < /dev/tty || true
-            GFK_VIO_PORT="${input:-45000}"
-            if ! _validate_port "$GFK_VIO_PORT"; then
-                log_warn "Invalid port. Using default 45000."
-                GFK_VIO_PORT=45000
-            fi
-
-            echo -e "${BOLD}Local VIO client port${NC} [40000]:"
-            read -p "  Port: " input < /dev/tty || true
-            GFK_VIO_CLIENT_PORT="${input:-40000}"
-            if ! _validate_port "$GFK_VIO_CLIENT_PORT"; then
-                log_warn "Invalid port. Using default 40000."
-                GFK_VIO_CLIENT_PORT=40000
-            fi
-
-            echo -e "${BOLD}Server's QUIC port${NC} [25000] (must match server):"
-            read -p "  Port: " input < /dev/tty || true
-            GFK_QUIC_PORT="${input:-25000}"
-            if ! _validate_port "$GFK_QUIC_PORT"; then
-                log_warn "Invalid port. Using default 25000."
-                GFK_QUIC_PORT=25000
-            fi
-
-            echo -e "${BOLD}Local QUIC client port${NC} [20000]:"
-            read -p "  Port: " input < /dev/tty || true
-            GFK_QUIC_CLIENT_PORT="${input:-20000}"
-            if ! _validate_port "$GFK_QUIC_CLIENT_PORT"; then
-                log_warn "Invalid port. Using default 20000."
-                GFK_QUIC_CLIENT_PORT=20000
-            fi
-
-            echo -e "${BOLD}QUIC auth code${NC} (from server setup):"
-            read -p "  Auth code: " input < /dev/tty || true
-            if [ -z "$input" ]; then
-                log_error "Auth code is required."
-                read -n 1 -s -r -p "  Press any key..." < /dev/tty || true
-                return 1
-            fi
-            GFK_AUTH_CODE="$input"
-
-            echo -e "${BOLD}TCP port mappings${NC} (must match server) [14000:443]:"
-            read -p "  Mappings: " input < /dev/tty || true
-            GFK_PORT_MAPPINGS="${input:-14000:443}"
-            echo ""
+            [ -z "$GFK_SERVER_IP" ] && _validate_ip "${REMOTE_SERVER%:*}" && GFK_SERVER_IP="${REMOTE_SERVER%:*}"
+        else
+            echo -e "${BOLD}GFK Server Configuration${NC}"
+            echo -e "${DIM}(press Enter to use the value in brackets)${NC}"
+            [ -z "$GFK_SERVER_IP" ] && GFK_SERVER_IP=$(_public_ip "$LOCAL_IP")
         fi
-
-        # Install GFK without changing current backend
-        if ! _install_gfk_components; then
-            log_error "Failed to install ${new_backend}"
-            read -n 1 -s -r -p "  Press any key..." < /dev/tty || true
-            return 1
-        fi
+        echo ""
+        _change_config_gfk || _ok=false
+        [ "$_ok" = true ] && { _install_gfk_components || _ok=false; }
     else
-        # Install paqet without changing current backend
-        if ! _install_paqet_components; then
-            log_error "Failed to install ${new_backend}"
-            read -n 1 -s -r -p "  Press any key..." < /dev/tty || true
-            return 1
-        fi
+        _install_paqet_components || _ok=false
+    fi
+    if [ "$_ok" = false ]; then
+        log_error "Failed to install ${new_backend}"
+        # Without this the half installed backend would count as installed
+        [ "$new_backend" = "gfw-knocker" ] && rm -f "$GFK_DIR"/quic_*.py
+        read -n 1 -s -r -p "  Press any key..." < /dev/tty || true
+        return 1
+    fi
+
+    # The new backend stays off until the user starts it or switches to it
+    touch "$INSTALL_DIR/$_marker"
+    if [ "$was_running" = true ]; then
+        # From now on one service starts both, so the running one moves into the new unit
+        log_info "Restarting ${current_backend} in the combined service..."
+        if [ "$current_backend" = "gfw-knocker" ]; then _stop_gfk_processes /run/paqctl.pid; else _stop_paqet_processes /run/paqctl.pid; fi
+        _use_systemd && systemctl stop paqctl.service 2>/dev/null
+        rm -f /run/paqctl.pid
+        _setup_service
+        start_paqet
+    else
+        _setup_service
     fi
 
     echo ""
     log_success "${new_backend} installed successfully!"
     echo ""
-    echo "  Use 'Switch backend' to activate it."
+    echo "  Use 'Switch backend' to activate it, or run both: sudo paqctl start-all"
     echo ""
     read -n 1 -s -r -p "  Press any key..." < /dev/tty || true
 }
 
 _install_paqet_components() {
-    log_info "Downloading paqet binary..."
-    local _paqet_ver
-    _paqet_ver=$(curl -s --max-time 10 "$PAQET_API_URL" 2>/dev/null | grep -o '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | grep -o '"[^"]*"$' | tr -d '"')
-    if [ -z "$_paqet_ver" ] || ! _validate_version_tag "$_paqet_ver"; then
-        _paqet_ver="$PAQET_VERSION_PINNED"
-    fi
-    log_info "Using paqet ${_paqet_ver}"
-    if ! download_paqet "$_paqet_ver"; then
+    log_info "Using paqet ${PAQET_VERSION_PINNED}"
+    if ! download_paqet "$PAQET_VERSION_PINNED"; then
         log_error "Failed to download paqet"
         return 1
     fi
-    log_success "paqet binary installed"
+    PAQET_VERSION="$PAQET_VERSION_PINNED"
 
-    # Generate config.yaml if it doesn't exist
     if [ ! -f "$INSTALL_DIR/config.yaml" ]; then
         echo ""
         echo -e "${CYAN}═══════════════════════════════════════════════════════════════${NC}"
         echo -e "${BOLD}  PAQET CONFIGURATION${NC}"
         echo -e "${CYAN}═══════════════════════════════════════════════════════════════${NC}"
         echo ""
-
-        # Detect network settings
-        detect_network
-        local _det_iface="$DETECTED_IFACE"
-        local _det_ip="$DETECTED_IP"
-        local _det_mac="$DETECTED_GW_MAC"
-
-        # Prompt for interface
-        echo -e "${BOLD}Network Interface${NC} [${_det_iface:-eth0}]:"
-        read -p "  Interface: " input < /dev/tty || true
-        local _iface="${input:-${_det_iface:-eth0}}"
-
-        # Prompt for local IP
-        echo -e "${BOLD}Local IP${NC} [${_det_ip:-}]:"
-        read -p "  IP: " input < /dev/tty || true
-        local _local_ip="${input:-$_det_ip}"
-
-        # Prompt for gateway MAC
-        echo -e "${BOLD}Gateway MAC${NC} [${_det_mac:-}]:"
-        read -p "  MAC: " input < /dev/tty || true
-        local _gw_mac="${input:-$_det_mac}"
-
-        # Validate MAC if provided
-        if [ -n "$_gw_mac" ] && ! [[ "$_gw_mac" =~ ^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$ ]]; then
-            log_warn "Invalid MAC format. Expected: aa:bb:cc:dd:ee:ff"
-            read -p "  Enter valid MAC: " input < /dev/tty || true
-            [ -n "$input" ] && _gw_mac="$input"
+        if ! _ask_paqet_config; then
+            _load_settings
+            # Without a config the backend would count as installed but never start
+            rm -f "$INSTALL_DIR/bin/paqet"
+            return 1
         fi
-
-        # Generate encryption key
-        local _key
-        _key=$("$INSTALL_DIR/bin/paqet" secret 2>/dev/null || true)
-        if [ -z "$_key" ]; then
-            _key=$(openssl rand -base64 32 2>/dev/null | tr -d '=+/' | head -c 32 || true)
-        fi
-
-        if [ "$ROLE" = "server" ]; then
-            # Prompt for port
-            echo -e "${BOLD}Listen Port${NC} [8443]:"
-            read -p "  Port: " input < /dev/tty || true
-            local _port="${input:-8443}"
-
-            # Show generated key
-            echo ""
-            echo -e "${GREEN}${BOLD}  Generated Encryption Key: ${_key}${NC}"
-            echo -e "${YELLOW}  IMPORTANT: Save this key! Clients need it to connect.${NC}"
-            echo ""
-            echo -e "${BOLD}Encryption Key${NC} (press Enter to use generated key):"
-            read -p "  Key: " input < /dev/tty || true
-            [ -n "$input" ] && _key="$input"
-
-            LISTEN_PORT="$_port"
-            ENCRYPTION_KEY="$_key"
-        else
-            # Client prompts
-            echo -e "${BOLD}Remote Server${NC} (IP:PORT):"
-            read -p "  Server: " input < /dev/tty || true
-            local _server="${input:-${REMOTE_SERVER:-}}"
-            if [ -z "$_server" ]; then
-                log_warn "No server specified. You must edit config.yaml later."
-                _server="SERVER_IP:8443"
-            fi
-
-            echo -e "${BOLD}Encryption Key${NC} (from server):"
-            read -p "  Key: " input < /dev/tty || true
-            [ -n "$input" ] && _key="$input"
-
-            echo ""
-            echo "===================================================================="
-            echo "  ROUTING MODE SELECTION"
-            echo "===================================================================="
-            echo "  Note: Choose how traffic is handled across your proxy tunnel."
-            echo ""
-            echo "  1) SOCKS5 Proxy Mode [DEFAULT - Recommended for most users]"
-            echo "     • Creates a standard all-in-one SOCKS5 proxy on port 1080."
-            echo "     • Best for direct browser browsing, Telegram, and general apps."
-            echo ""
-            echo "  2) Direct Port Forwarding Mode [For advanced server-to-server setups]"
-            echo "     • Forwards raw TCP/UDP traffic directly without SOCKS5 overhead."
-            echo "     • Best for connecting backend Xray/sing-box panels or CDN tunnels."
-            echo "===================================================================="
-            echo ""
-            read -p "  Select Routing Mode [1-2, default: 1]: " r_choice < /dev/tty || true
-            r_choice="${r_choice:-1}"
-            if [ "$r_choice" = "2" ]; then
-                ROUTING_MODE="forward"
-                echo -e "${BOLD}Local Forward Listen Port${NC} [14000]:"
-                read -p "  Port: " input < /dev/tty || true; FORWARD_PORT="${input:-14000}"
-                echo -e "${BOLD}Target Address (IP:PORT)${NC} [127.0.0.1:80]:"
-                read -p "  Target: " input < /dev/tty || true; FORWARD_TARGET="${input:-127.0.0.1:80}"
-                SOCKS_PORT=1080
-            else
-                ROUTING_MODE="socks5"
-                echo -e "${BOLD}SOCKS5 Port${NC} [1080]:"
-                read -p "  Port: " input < /dev/tty || true
-                SOCKS_PORT="${input:-1080}"
-            fi
-
-            REMOTE_SERVER="$_server"
-            ENCRYPTION_KEY="$_key"
-        fi
-
         select_performance_profile
-
-        # Validate required fields
-        if [ -z "$_iface" ] || [ -z "$_local_ip" ] || [ -z "$_gw_mac" ]; then
-            log_error "Missing required fields (interface, IP, or MAC)"
-            return 1
-        fi
-        if [ -z "$_key" ] || [ "${#_key}" -lt 16 ]; then
-            log_error "Invalid encryption key"
-            return 1
-        fi
-
-        local tmp_conf
-        tmp_conf=$(mktemp "$INSTALL_DIR/config.yaml.XXXXXXXX") || { log_error "Failed to create temp file"; return 1; }
-        chmod 600 "$tmp_conf" 2>/dev/null
-
-        INTERFACE="$_iface" LOCAL_IP="$_local_ip" GATEWAY_MAC="$_gw_mac" ENCRYPTION_KEY="$_key" generate_paqet_yaml "$tmp_conf"
-
-        if ! mv "$tmp_conf" "$INSTALL_DIR/config.yaml"; then
-            log_error "Failed to save config.yaml"
-            rm -f "$tmp_conf"
-            return 1
-        fi
-        chmod 600 "$INSTALL_DIR/config.yaml" 2>/dev/null
-
-        # Update global vars for settings
-        INTERFACE="$_iface"
-        LOCAL_IP="$_local_ip"
-        GATEWAY_MAC="$_gw_mac"
-
+        generate_paqet_yaml "$INSTALL_DIR/config.yaml" || return 1
         log_success "Configuration saved to $INSTALL_DIR/config.yaml"
-
-        # Save to settings.conf for persistence
-        save_settings 2>/dev/null || true
     fi
+    save_settings
 }
 
 check_xray_installed() {
@@ -7168,12 +4507,16 @@ install_xray() {
         log_info "Xray is already installed"
         return 0
     fi
+    if ! _use_systemd; then
+        log_error "The Xray installer needs systemd. Install Xray yourself, or use the paqet backend."
+        return 1
+    fi
 
     log_info "Installing Xray ${XRAY_VERSION_PINNED}..."
 
     local tmp_script
-    tmp_script=$(mktemp)
-    if ! curl -sL https://github.com/XTLS/Xray-install/raw/main/install-release.sh -o "$tmp_script"; then
+    tmp_script=$(mktemp) || return 1
+    if ! curl -fsSL --max-time 60 https://github.com/XTLS/Xray-install/raw/main/install-release.sh -o "$tmp_script"; then
         log_error "Failed to download Xray installer"
         rm -f "$tmp_script"
         return 1
@@ -7193,6 +4536,10 @@ configure_xray_socks() {
     local listen_port="${1:-443}"
     log_info "Configuring Xray SOCKS5 proxy on port $listen_port..."
     mkdir -p "$XRAY_CONFIG_DIR"
+    # Never overwrite a config that paqctl did not write
+    if grep -qs '"protocol"' "$XRAY_CONFIG_FILE" && ! _is_paqctl_standalone_xray; then
+        cp -p "$XRAY_CONFIG_FILE" "$XRAY_CONFIG_FILE.paqctl-bak.$(date +%s)" || return 1
+    fi
     cat > "$XRAY_CONFIG_FILE" << EOF
 {
   "log": { "loglevel": "warning" },
@@ -7223,12 +4570,20 @@ try:
     if not inbounds:
         sys.exit(1)
     for i in inbounds:
-        if i.get('protocol') != 'socks' or i.get('listen', '0.0.0.0') != '127.0.0.1':
+        if i.get('protocol') != 'socks' or i.get('tag') not in ('socks-in', 'gfk-socks') or \\
+           i.get('listen') != '127.0.0.1' or i.get('settings', {}).get('auth') != 'noauth':
             sys.exit(1)
+    if any(o.get('protocol') != 'freedom' for o in cfg.get('outbounds', [])):
+        sys.exit(1)
     sys.exit(0)
-except:
+except Exception:
     sys.exit(1)
 " "$XRAY_CONFIG_FILE" 2>/dev/null
+}
+
+# Only paqctl uses Xray here. A running x-ui panel has its own Xray program next to it.
+_own_xray_only() {
+    _is_paqctl_standalone_xray && ! pgrep -f "xray-linux" &>/dev/null
 }
 
 _add_xray_gfk_socks() {
@@ -7240,7 +4595,7 @@ config_path = sys.argv[2]
 try:
     with open(config_path, 'r') as f:
         cfg = json.load(f)
-except:
+except FileNotFoundError:
     cfg = {'inbounds': [], 'outbounds': [{'tag': 'direct', 'protocol': 'freedom', 'settings': {}}]}
 cfg.setdefault('inbounds', [])
 cfg['inbounds'] = [i for i in cfg['inbounds'] if i.get('tag') != 'gfk-socks']
@@ -7259,14 +4614,6 @@ with open(config_path, 'w') as f:
         return 1
     fi
     log_success "Added GFK SOCKS5 inbound on 127.0.0.1:$port"
-}
-
-stop_xray() {
-    if command -v systemctl &>/dev/null && [ -d /run/systemd/system ]; then
-        systemctl stop xray 2>/dev/null || true
-    else
-        pkill -x xray 2>/dev/null || true
-    fi
 }
 
 start_xray() {
@@ -7289,8 +4636,9 @@ start_xray() {
         log_error "Failed to start Xray after 3 attempts"
         return 1
     else
-        local _xray_bin=""
-        [ -x /usr/local/bin/xray ] && _xray_bin="/usr/local/bin/xray"
+        local _xray_bin
+        _xray_bin=$(command -v xray)
+        [ -z "$_xray_bin" ] && [ -x /usr/local/bin/xray ] && _xray_bin="/usr/local/bin/xray"
         [ -z "$_xray_bin" ] && [ -x /usr/local/x-ui/bin/xray-linux-amd64 ] && _xray_bin="/usr/local/x-ui/bin/xray-linux-amd64"
         if [ -n "$_xray_bin" ]; then
             pkill -x xray 2>/dev/null || true
@@ -7308,85 +4656,107 @@ start_xray() {
 }
 
 setup_xray_for_gfk() {
-    local target_port
-    target_port=$(echo "${GFK_PORT_MAPPINGS:-14000:443}" | cut -d: -f2 | cut -d, -f1)
+    # Drop the SOCKS5 mapping that an earlier run added, so it is not added twice
+    local _pair _kept=""
+    if [ -n "${GFK_SOCKS_VIO_PORT:-}" ] && [ -n "${GFK_SOCKS_PORT:-}" ]; then
+        for _pair in ${GFK_PORT_MAPPINGS//,/ }; do
+            [ "$_pair" = "${GFK_SOCKS_VIO_PORT}:${GFK_SOCKS_PORT}" ] || _kept="${_kept:+$_kept,}$_pair"
+        done
+        GFK_PORT_MAPPINGS="$_kept"
+    fi
+    GFK_PORT_MAPPINGS="${GFK_PORT_MAPPINGS:-14000:443}"
+    XRAY_PANEL_DETECTED=false
 
-    if pgrep -x xray &>/dev/null || pgrep -f "xray-linux" &>/dev/null; then
-        # Check if this is paqctl's own standalone Xray (not a real panel)
-        if _is_paqctl_standalone_xray; then
-            log_info "Existing Xray is paqctl's standalone install — reconfiguring..."
-            stop_xray
-            sleep 1
-            # Fall through to standalone install path below
+    local target_port first_vio
+    target_port=$(echo "$GFK_PORT_MAPPINGS" | cut -d: -f2 | cut -d, -f1)
+    first_vio="${GFK_PORT_MAPPINGS%%:*}"
+
+    # A panel, or an Xray config that paqctl did not write (also when Xray is stopped right now)
+    if { pgrep -x xray &>/dev/null || pgrep -f "xray-linux" &>/dev/null || grep -qs '"protocol"' "$XRAY_CONFIG_FILE"; } && \
+       ! _own_xray_only; then
+        XRAY_PANEL_DETECTED=true
+        log_info "Existing Xray detected — adding SOCKS5 alongside panel..."
+
+        # Clean up any leftover standalone GFK xray from prior installs
+        pkill -f "xray run -c.*gfk-socks.json" 2>/dev/null || true
+        rm -f "${XRAY_CONFIG_DIR}/gfk-socks.json" 2>/dev/null
+
+        # Check all existing target ports from mappings
+        for _pair in ${GFK_PORT_MAPPINGS//,/ }; do
+            if ss -tln 2>/dev/null | grep -q ":${_pair##*:} "; then
+                log_success "Port ${_pair##*:} is listening — GFK will forward VIO port ${_pair%%:*} to this port"
+            else
+                log_warn "Port ${_pair##*:} is NOT listening — make sure your panel inbound is on port ${_pair##*:}"
+            fi
+        done
+
+        # Keep the SOCKS5 port of an earlier run, otherwise find a free one from 10443
+        local socks_port="${GFK_SOCKS_PORT:-10443}"
+        while [ "$socks_port" != "${GFK_SOCKS_PORT:-}" ] && ss -tln 2>/dev/null | grep -q ":${socks_port} "; do
+            socks_port=$((socks_port + 1))
+        done
+
+        # Remember how this Xray was, to put it back when the SOCKS5 port cannot be added
+        local _copy="" _was_enabled=true _was_active=false _added=false
+        pgrep -x xray &>/dev/null && _was_active=true
+        _use_systemd && ! systemctl is-enabled xray &>/dev/null && _was_enabled=false
+        if [ ! -f "$XRAY_CONFIG_FILE" ]; then
+            _add_xray_gfk_socks "$socks_port" && start_xray && _added=true
+        elif _copy=$(mktemp "${XRAY_CONFIG_FILE}.XXXXXX") && cp -p "$XRAY_CONFIG_FILE" "$_copy"; then
+            _add_xray_gfk_socks "$socks_port" && start_xray && _added=true
+        fi
+        if [ "$_added" = true ]; then
+            [ -n "$_copy" ] && rm -f "$_copy"
         else
-            XRAY_PANEL_DETECTED=true
-            log_info "Existing Xray detected — adding SOCKS5 alongside panel..."
-
-            # Clean up any leftover standalone GFK xray from prior installs
-            pkill -f "xray run -c.*gfk-socks.json" 2>/dev/null || true
-            rm -f "${XRAY_CONFIG_DIR}/gfk-socks.json" 2>/dev/null
-
-            # Check all existing target ports from mappings
-            local mapping pairs
-            IFS=',' read -ra pairs <<< "${GFK_PORT_MAPPINGS:-14000:443}"
-            for mapping in "${pairs[@]}"; do
-                local vio_port="${mapping%%:*}"
-                local tp="${mapping##*:}"
-                if ss -tln 2>/dev/null | grep -q ":${tp} "; then
-                    log_success "Port $tp is listening — GFK will forward VIO port $vio_port to this port"
-                else
-                    log_warn "Port $tp is NOT listening — make sure your panel inbound is on port $tp"
-                fi
-            done
-
-            # Find free port for SOCKS5 (starting at 10443)
-            local socks_port=10443
-            while ss -tln 2>/dev/null | grep -q ":${socks_port} "; do
-                socks_port=$((socks_port + 1))
-                if [ "$socks_port" -gt 65000 ]; then
-                    log_warn "Could not find free port for SOCKS5 — panel-only mode"
-                    echo ""
-                    local first_vio
-                    first_vio=$(echo "${GFK_PORT_MAPPINGS:-14000:443}" | cut -d: -f1 | cut -d, -f1)
-                    log_warn "For panel-to-panel: configure Iran panel outbound to 127.0.0.1:${first_vio}"
-                    return 0
-                fi
-            done
-
-            # Add SOCKS5 inbound to existing xray config
-            _add_xray_gfk_socks "$socks_port" || {
-                log_warn "Could not add SOCKS5 to panel config — panel-only mode"
-                return 0
-            }
-
-            # Restart xray to load new config
-            systemctl restart xray 2>/dev/null || pkill -SIGHUP xray 2>/dev/null || true
-            sleep 2
-
-            # Find next VIO port (highest existing + 1) and append SOCKS5 mapping
-            local max_vio=0
-            for mapping in "${pairs[@]}"; do
-                local v="${mapping%%:*}"
-                [ "$v" -gt "$max_vio" ] && max_vio="$v"
-            done
-            local socks_vio=$((max_vio + 1))
-            GFK_PORT_MAPPINGS="${GFK_PORT_MAPPINGS},${socks_vio}:${socks_port}"
-            GFK_SOCKS_PORT="$socks_port"
-            GFK_SOCKS_VIO_PORT="$socks_vio"
-
-            log_success "SOCKS5 proxy added on port $socks_port (VIO port $socks_vio)"
-            echo ""
-            log_info "Port mappings updated: ${GFK_PORT_MAPPINGS}"
-            log_warn "Use these SAME mappings on the client side"
-            echo ""
-            local first_vio
-            first_vio=$(echo "${GFK_PORT_MAPPINGS:-14000:443}" | cut -d: -f1 | cut -d, -f1)
+            if [ -z "$_copy" ]; then
+                rm -f "$XRAY_CONFIG_FILE"
+            elif [ -s "$_copy" ]; then
+                mv -f "$_copy" "$XRAY_CONFIG_FILE"
+            else
+                rm -f "$_copy"
+            fi
+            if [ "$_was_active" = true ]; then
+                start_xray
+            elif _use_systemd; then
+                systemctl stop xray 2>/dev/null
+            fi
+            [ "$_was_enabled" = false ] && systemctl disable xray &>/dev/null
+            GFK_SOCKS_PORT=""
+            GFK_SOCKS_VIO_PORT=""
+            log_warn "Could not add SOCKS5 to this Xray — panel-only mode"
             log_warn "For panel-to-panel: configure Iran panel outbound to 127.0.0.1:${first_vio}"
-            log_warn "For direct SOCKS5: use 127.0.0.1:${socks_vio} as your proxy on client"
             return 0
         fi
+
+        # Next VIO port (highest existing + 1) for the SOCKS5 mapping
+        local max_vio=0
+        for _pair in ${GFK_PORT_MAPPINGS//,/ }; do
+            [ "${_pair%%:*}" -gt "$max_vio" ] && max_vio="${_pair%%:*}"
+        done
+        local socks_vio=$((max_vio + 1))
+        GFK_PORT_MAPPINGS="${GFK_PORT_MAPPINGS},${socks_vio}:${socks_port}"
+        GFK_SOCKS_PORT="$socks_port"
+        GFK_SOCKS_VIO_PORT="$socks_vio"
+
+        log_success "SOCKS5 proxy added on port $socks_port (VIO port $socks_vio)"
+        echo ""
+        log_info "Port mappings updated: ${GFK_PORT_MAPPINGS}"
+        log_warn "Use these SAME mappings on the client side"
+        echo ""
+        log_warn "For panel-to-panel: configure Iran panel outbound to 127.0.0.1:${first_vio}"
+        log_warn "For direct SOCKS5: use 127.0.0.1:${socks_vio} as your proxy on client"
+        return 0
     fi
 
+    GFK_SOCKS_PORT=""
+    GFK_SOCKS_VIO_PORT=""
+    # Our own Xray may already hold the port
+    if ss -tln 2>/dev/null | grep -q ":${target_port} " && \
+       ! { pgrep -x xray &>/dev/null && _own_xray_only && grep -q "\"port\": ${target_port}," "$XRAY_CONFIG_FILE"; }; then
+        log_error "Port ${target_port} on this server is already used by another program."
+        log_error "Use another target port in the mapping, for example 14000:10443 (on the server and the clients)."
+        return 1
+    fi
     install_xray || return 1
     configure_xray_socks "$target_port" || return 1
     start_xray || return 1
@@ -7394,49 +4764,56 @@ setup_xray_for_gfk() {
 
 _install_gfk_components() {
     log_info "Installing GFK components..."
+    if [ "$ROLE" = "server" ] && ! check_xray_installed && ! _use_systemd; then
+        log_error "A GFK server needs systemd, because the Xray installer requires it. Use the paqet backend here."
+        return 1
+    fi
 
-    # Auto-detect server IP if not set (critical for server-side sniffer filter)
+    # Auto-detect server IP if not set (clients connect to it)
     if [ -z "${GFK_SERVER_IP:-}" ] && [ "$ROLE" = "server" ]; then
         GFK_SERVER_IP="${LOCAL_IP:-}"
-        [ -z "$GFK_SERVER_IP" ] && GFK_SERVER_IP=$(ip route get 1.1.1.1 2>/dev/null | awk '{print $7; exit}')
-        [ -z "$GFK_SERVER_IP" ] && GFK_SERVER_IP=$(hostname -I 2>/dev/null | awk '{print $1}')
-        if [ -n "$GFK_SERVER_IP" ]; then
+        if [ -z "$GFK_SERVER_IP" ]; then
+            detect_network
+            GFK_SERVER_IP="$DETECTED_IP"
+        fi
+        GFK_SERVER_IP=$(_public_ip "$GFK_SERVER_IP")
+        if _validate_ip "$GFK_SERVER_IP"; then
             log_info "Auto-detected server IP: ${GFK_SERVER_IP}"
         else
-            log_error "Could not detect server IP. Set GFK_SERVER_IP manually."
+            log_error "Could not detect the server IP."
+            GFK_SERVER_IP=""
             return 1
         fi
     fi
 
     # Auto-generate auth code if not set
     if [ -z "${GFK_AUTH_CODE:-}" ] || [ "$GFK_AUTH_CODE" = "not set" ]; then
-        GFK_AUTH_CODE=$(tr -dc 'a-zA-Z0-9' < /dev/urandom | head -c 16 2>/dev/null || openssl rand -hex 8)
+        GFK_AUTH_CODE=$(openssl rand -hex 8 2>/dev/null || head -c 8 /dev/urandom | od -An -tx1 | tr -d ' \n')
         log_info "Generated GFK auth code: ${GFK_AUTH_CODE}"
     fi
-
-    # Save settings with server IP and auth code
-    save_settings
+    GFK_PORT_MAPPINGS="${GFK_PORT_MAPPINGS:-14000:443}"
+    GFK_VIO_PORT="${GFK_VIO_PORT:-45000}"
+    GFK_QUIC_PORT="${GFK_QUIC_PORT:-25000}"
 
     # Install Python dependencies (venv + scapy + aioquic)
     install_python_deps || return 1
 
+    # Setup Xray (server only — adds SOCKS5 alongside panel if detected)
+    if [ "$ROLE" = "server" ]; then
+        setup_xray_for_gfk || return 1
+    fi
+
     # Download GFK scripts (server and client)
     download_gfk || return 1
+    [ "$ROLE" = "client" ] && create_gfk_client_wrapper
 
     # Generate TLS certificates for QUIC
     generate_gfk_certs || return 1
 
-    # Setup Xray (server only — adds SOCKS5 alongside panel if detected)
-    if [ "$ROLE" = "server" ]; then
-        setup_xray_for_gfk || return 1
-    elif [ "$ROLE" = "client" ]; then
-        create_gfk_client_wrapper
-    fi
-
     # Generate parameters.py config
     generate_gfk_config || return 1
 
-    save_settings
+    save_settings || return 1
 
     log_success "GFK components installed"
 }
@@ -7450,24 +4827,25 @@ uninstall_paqctl() {
     echo -e "${RED}${BOLD}  UNINSTALL PAQCTL${NC}"
     echo ""
     echo -e "  This will remove:"
-    if [ "$BACKEND" = "gfw-knocker" ]; then
-        echo "  - GFW-knocker scripts and config"
-    else
-        echo "  - paqet binary"
-    fi
-    echo "  - All configuration files"
-    echo "  - Systemd services"
+    _paqet_installed && echo "  - paqet binary"
+    _gfk_installed && echo "  - GFW-knocker scripts and Python packages"
+    echo "  - All configuration files and backups in ${INSTALL_DIR}"
+    echo "  - Services, watchdog, turbo mode and log files"
     echo "  - Firewall rules"
     echo "  - Telegram service"
     echo ""
+    local confirm=""
     read -p "  Are you sure? [y/N]: " confirm < /dev/tty || true
     if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
         log_info "Cancelled"
-        return 0
+        return 1
     fi
 
-    # Stop services
+    # The watchdog first, or it starts the tunnel again
+    manage_watchdog disable
     stop_paqet
+    _stop_paqet_processes
+    _stop_gfk_processes
     stop_telegram_service
 
     # Stop standalone GFK xray and clean up config
@@ -7476,53 +4854,65 @@ uninstall_paqctl() {
     # If xray is paqctl's standalone install, stop and disable it entirely
     if _is_paqctl_standalone_xray; then
         log_info "Stopping paqctl's standalone Xray..."
-        systemctl stop xray 2>/dev/null || true
-        systemctl disable xray 2>/dev/null || true
-    elif [ -f "$XRAY_CONFIG_FILE" ] && command -v python3 &>/dev/null; then
-        # Remove gfk-socks inbound from panel's xray config if present
-        python3 -c "
-import json, sys
-try:
-    with open(sys.argv[1], 'r') as f:
-        cfg = json.load(f)
-    orig_len = len(cfg.get('inbounds', []))
-    cfg['inbounds'] = [i for i in cfg.get('inbounds', []) if i.get('tag') != 'gfk-socks']
-    if len(cfg['inbounds']) < orig_len:
-        with open(sys.argv[1], 'w') as f:
-            json.dump(cfg, f, indent=2)
-except: pass
-" "$XRAY_CONFIG_FILE" 2>/dev/null
-        systemctl restart xray 2>/dev/null || true
+        if _use_systemd; then
+            systemctl stop xray 2>/dev/null || true
+            systemctl disable xray 2>/dev/null || true
+        else
+            pkill -x xray 2>/dev/null || true
+        fi
+        rm -f "$XRAY_CONFIG_FILE"
+        log_info "The Xray program itself stays installed (stopped)."
+    elif grep -qs 'gfk-socks' "$XRAY_CONFIG_FILE" && command -v python3 &>/dev/null; then
+        # Remove only our inbound from the panel's Xray config
+        if python3 -c "
+import json, os, sys
+p = sys.argv[1]
+with open(p) as f:
+    cfg = json.load(f)
+cfg['inbounds'] = [i for i in cfg.get('inbounds', []) if i.get('tag') != 'gfk-socks']
+text = json.dumps(cfg, indent=2)
+with open(p, 'w') as f:
+    f.write(text)
+" "$XRAY_CONFIG_FILE" 2>/dev/null; then
+            _use_systemd && systemctl restart xray 2>/dev/null
+        fi
     fi
 
     # Remove ALL paqctl firewall rules (tagged with "paqctl" comment)
     log_info "Removing firewall rules..."
-    _remove_all_paqctl_firewall_rules
-    # Also try the port-specific removal for backwards compatibility
-    _remove_firewall
+    _remove_all_paqctl_firewall_rules all
 
-    # Remove systemd services
-    if command -v systemctl &>/dev/null; then
+    # Remove services
+    if _use_systemd; then
         systemctl stop paqctl.service 2>/dev/null || true
         systemctl disable paqctl.service 2>/dev/null || true
-        systemctl stop paqctl-telegram.service 2>/dev/null || true
-        systemctl disable paqctl-telegram.service 2>/dev/null || true
-        rm -f /etc/systemd/system/paqctl.service
+        rm -rf /etc/systemd/system/paqctl.service /etc/systemd/system/paqctl.service.d
         rm -f /etc/systemd/system/paqctl-telegram.service
         systemctl daemon-reload 2>/dev/null || true
+        systemctl reset-failed paqctl.service paqctl-telegram.service 2>/dev/null || true
+    fi
+    if [ -f /etc/init.d/paqctl ]; then
+        if command -v rc-update &>/dev/null; then
+            rc-update del paqctl default &>/dev/null || true
+        elif command -v chkconfig &>/dev/null; then
+            chkconfig --del paqctl &>/dev/null || true
+        fi
+        rm -f /etc/init.d/paqctl
+        command -v update-rc.d &>/dev/null && update-rc.d paqctl remove &>/dev/null
     fi
 
-    # Remove OpenRC/SysVinit
-    rm -f /etc/init.d/paqctl 2>/dev/null
+    # System files that paqctl wrote
+    rm -f /etc/sysctl.d/99-paqctl-turbo.conf /etc/security/limits.d/99-paqctl.conf /etc/logrotate.d/paqctl
+    rm -f /run/paqctl.stopped /run/paqctl.started /run/paqctl.pid /run/paqet-backend.pid /run/gfk-backend.pid
+    rm -f /var/log/paqctl.log* /var/log/paqet-backend.log* /var/log/gfk-backend.log*
 
-    # Remove symlink
+    # Remove symlink and install directory
     rm -f /usr/local/bin/paqctl
-
-    # Remove install directory
     rm -rf "${INSTALL_DIR:?}"
 
     echo ""
     log_success "paqctl has been completely uninstalled"
+    [ "${TURBO_ENABLED:-false}" = "true" ] && log_info "The default kernel network values return at the next reboot."
     echo ""
 }
 
@@ -7536,60 +4926,72 @@ show_help() {
     echo ""
     echo -e "${BOLD}Usage:${NC} sudo paqctl <command>"
     echo ""
-    echo -e "${BOLD}Commands:${NC}"
-    echo "  menu        Interactive menu (default)"
-    echo "  status      Show service status and configuration"
+    echo -e "${BOLD}Service:${NC}"
+    echo "  menu          Interactive menu (default)"
+    echo "  status        Show service status and configuration"
+    echo "  start         Start the installed backend(s)"
+    echo "  stop          Stop everything"
+    echo "  restart       Restart"
+    echo "  enable        Start automatically at boot"
+    echo "  disable       Do not start at boot"
+    echo "  logs          View logs (live)"
+    echo "  health        Run health check diagnostics (also tests the tunnel)"
     echo ""
-    echo -e "${BOLD}Backend Control (individual):${NC}"
-    echo "  start-paqet   Start paqet backend only"
-    echo "  stop-paqet    Stop paqet backend only"
-    echo "  start-gfk     Start GFK backend only"
-    echo "  stop-gfk      Stop GFK backend only"
+    echo -e "${BOLD}With both backends installed:${NC}"
+    echo "  start-paqet   Start paqet only"
+    echo "  stop-paqet    Stop paqet only"
+    echo "  start-gfk     Start GFK only"
+    echo "  stop-gfk      Stop GFK only"
     echo "  start-all     Start both backends"
     echo "  stop-all      Stop both backends"
     echo ""
-    echo -e "${BOLD}Legacy (uses active backend):${NC}"
-    echo "  start       Start active backend"
-    echo "  stop        Stop active backend"
-    echo "  restart     Restart active backend"
+    echo -e "${BOLD}Configuration:${NC}"
+    echo "  config        Change configuration"
+    echo "  info          Show what a client needs to connect"
+    echo "  export        Print a config string for clients"
+    echo "  import        Set up this client from a config string"
+    echo "  secret        Print a random key (does not change anything)"
+    echo "  rotate-key    Replace the server's key or auth code"
+    echo "  backup        Backup configuration"
+    echo "  restore       Restore from backup"
+    echo "  firewall      Show and repair firewall rules"
+    echo "  telegram      Telegram notification settings"
     echo ""
-    echo -e "${BOLD}Other:${NC}"
-    echo "  logs        View logs (live)"
-    echo "  health      Run health check diagnostics"
-    echo "  update      Check for and install updates"
-    echo "  config      Change configuration"
-    echo "  secret      Generate a new encryption key"
-    echo "  firewall    Manage iptables rules"
-    echo "  backup      Backup configuration"
-    echo "  restore     Restore from backup"
-    echo "  telegram    Telegram notification settings"
-    echo "  rollback    Roll back to a previous paqet version"
-    echo "  ping        Test connectivity (paqet ping)"
-    echo "  dump        Capture packets for diagnostics (paqet dump)"
-    echo "  uninstall   Remove paqctl completely"
-    echo "  version     Show version info"
-    echo "  help        Show this help"
+    echo -e "${BOLD}Performance:${NC}"
+    echo "  tune          Profiles, MTU, turbo mode and watchdog"
+    echo "  turbo         Turn kernel turbo mode on (BBR + larger buffers)"
+    echo "  turbo-off     Turn kernel turbo mode off"
+    echo "  watchdog      enable | disable | status"
+    echo "  speedtest     Test this machine's internet speed (not the tunnel)"
     echo ""
-    echo -e "${BOLD}Paqet:${NC} https://github.com/SamNet-dev/paqctl"
+    echo -e "${BOLD}Tools:${NC}"
+    echo "  clients       Recent client addresses (paqet server)"
+    echo "  routing       Check the proxy IP and DNS (client)"
+    echo "  ban IP        Drop normal connections from an IP (also: unban IP, ban list)"
+    echo "  ping          Send a test packet (paqet ping)"
+    echo "  dump          Capture packets for diagnostics (paqet dump)"
+    echo "  cleanup       Remove old logs and temporary files"
+    echo ""
+    echo -e "${BOLD}Maintenance:${NC}"
+    echo "  update        Check for and install updates"
+    echo "  rollback      Go back to a previous paqet version"
+    echo "  uninstall     Remove paqctl completely"
+    echo "  version       Show version info"
+    echo "  help          Show this help"
+    echo ""
+    echo -e "${BOLD}Project:${NC} https://github.com/SamNet-dev/paqctl"
     echo ""
 }
 
 show_version() {
     echo ""
     echo -e "  paqctl version:  ${BOLD}${VERSION}${NC}"
-    if [ "$BACKEND" = "gfw-knocker" ]; then
-        echo -e "  backend:         ${BOLD}gfw-knocker${NC}"
-        local py_ver; py_ver=$(python3 --version 2>/dev/null || echo "unknown")
-        echo -e "  python:          ${BOLD}${py_ver}${NC}"
-    else
-        echo -e "  paqet version:   ${BOLD}${PAQET_VERSION}${NC}"
-        local bin_ver
-        bin_ver=$("$INSTALL_DIR/bin/paqet" version 2>/dev/null || echo "unknown")
-        echo -e "  paqet binary:    ${BOLD}${bin_ver}${NC}"
-        if echo "$PAQET_VERSION" | grep -qi "alpha\|beta\|rc"; then
-            echo ""
-            echo -e "  ${YELLOW}Note: paqet is in alpha phase — expect breaking changes between versions.${NC}"
-        fi
+    if _paqet_installed; then
+        echo -e "  paqet version:   ${BOLD}$(_installed_paqet_version)${NC}"
+        echo -e "  ${YELLOW}The server and all clients must run the same paqet version.${NC}"
+    fi
+    if _gfk_installed; then
+        echo -e "  gfw-knocker:     ${BOLD}installed${NC} ($("$INSTALL_DIR/venv/bin/python" --version 2>/dev/null || echo "Python unknown"))"
     fi
     echo ""
     echo -e "  ${DIM}paqctl by SamNet-dev: https://github.com/SamNet-dev/paqctl${NC}"
@@ -7665,10 +5067,10 @@ show_settings_menu() {
             echo "  9. Rollback to previous version"
             echo "  p. Ping test (connectivity)"
             echo "  d. Packet dump (diagnostics)"
-            echo "  c. Active Client Monitor (top)"
-            echo "  t. Speed & Bandwidth Test"
+            echo "  c. Recent Clients"
+            echo "  t. Internet Speed Test"
             echo "  r. DNS Leak & Routing Check"
-            echo "  f. IP Ban & Allowlist Manager"
+            echo "  f. IP Ban Manager"
             echo "  k. Rotate Encryption Key / Auth Code"
             echo "  l. System Cleanup & Cache Flush"
             echo "  e. Export Config String"
@@ -7685,7 +5087,7 @@ show_settings_menu() {
 
         read -p "  Choice: " s_choice < /dev/tty || break
         case "$s_choice" in
-            1) change_config; redraw=true ;;
+            1) change_config; read -n 1 -s -r -p "  Press any key..." < /dev/tty || true; redraw=true ;;
             2) show_firewall; redraw=true ;;
             3) generate_secret; read -n 1 -s -r -p "  Press any key..." < /dev/tty || true; redraw=true ;;
             4) backup_config; read -n 1 -s -r -p "  Press any key..." < /dev/tty || true; redraw=true ;;
@@ -7699,7 +5101,7 @@ show_settings_menu() {
             c|C) show_active_clients; read -n 1 -s -r -p "  Press any key..." < /dev/tty || true; redraw=true ;;
             t|T) run_speedtest; read -n 1 -s -r -p "  Press any key..." < /dev/tty || true; redraw=true ;;
             r|R) check_proxy_routing; read -n 1 -s -r -p "  Press any key..." < /dev/tty || true; redraw=true ;;
-            f|F) manage_ip_ban; redraw=true ;;
+            f|F) manage_ip_ban; read -n 1 -s -r -p "  Press any key..." < /dev/tty || true; redraw=true ;;
             k|K) rotate_key; read -n 1 -s -r -p "  Press any key..." < /dev/tty || true; redraw=true ;;
             l|L) system_cleanup; read -n 1 -s -r -p "  Press any key..." < /dev/tty || true; redraw=true ;;
             e|E) export_config_string; read -n 1 -s -r -p "  Press any key..." < /dev/tty || true; redraw=true ;;
@@ -7707,7 +5109,7 @@ show_settings_menu() {
             a|A) install_additional_backend; redraw=true ;;
             s|S) switch_backend; redraw=true ;;
             0) tune_menu; redraw=true ;;
-            u|U) uninstall_paqctl; exit 0 ;;
+            u|U) uninstall_paqctl && exit 0; redraw=true ;;
             b|B) return ;;
             "") ;;
             *) echo -e "  ${RED}Invalid choice${NC}" ;;
@@ -7876,7 +5278,7 @@ show_info_menu() {
                 echo -e "  ${DIM}These rules are auto-managed by paqctl:${NC}"
                 echo -e "  ${DIM}  - Applied on service start (ExecStartPre)${NC}"
                 echo -e "  ${DIM}  - Removed on service stop (ExecStopPost)${NC}"
-                echo -e "  ${DIM}  - Persisted across reboots when possible${NC}"
+                echo -e "  ${DIM}  - Added again by the service after a reboot${NC}"
                 echo ""
                 read -n 1 -s -r -p "  Press any key..." < /dev/tty || true
                 redraw=true
@@ -7939,7 +5341,7 @@ show_info_menu() {
                 echo ""
                 echo -e "  ${BOLD}Creator:${NC}    hanselime"
                 echo -e "  ${BOLD}Repository:${NC} https://github.com/SamNet-dev/paqctl"
-                echo -e "  ${BOLD}License:${NC}    AGPL-3.0 - Copyright (C) 2026 SamNet Technologies, LLC"
+                echo -e "  ${BOLD}License:${NC}    AGPL-3.0 - Copyright (C) 2026 SamNet Technologies"
                 echo -e "  ${BOLD}Language:${NC}   Go"
                 echo -e "  ${BOLD}Contact:${NC}    Signal @hanselime.11"
                 echo ""
@@ -7960,7 +5362,7 @@ show_info_menu() {
                 echo ""
                 echo -e "  ${BOLD}Built by:${NC}   SamNet-dev"
                 echo -e "  ${BOLD}Repository:${NC} https://github.com/SamNet-dev/paqctl"
-                echo -e "  ${BOLD}License:${NC}    AGPL-3.0 - Copyright (C) 2026 SamNet Technologies, LLC"
+                echo -e "  ${BOLD}License:${NC}    AGPL-3.0 - Copyright (C) 2026 SamNet Technologies"
                 echo ""
                 echo "  paqctl provides one-click installation, configuration,"
                 echo "  service management, auto-updates, health monitoring,"
@@ -7982,8 +5384,46 @@ show_info_menu() {
 # Connection Info Display
 #═══════════════════════════════════════════════════════════════════════
 
+_print_connection_info() {
+    if _paqet_installed; then
+        local _server="$REMOTE_SERVER"
+        [ "$ROLE" = "server" ] && _server="$(_public_ip "$LOCAL_IP"):${LISTEN_PORT:-8443}"
+        echo -e "  ${GREEN}${BOLD}━━━ PAQET ━━━${NC}"
+        echo ""
+        echo -e "  ${YELLOW}╔═══════════════════════════════════════════════════════════╗${NC}"
+        echo -e "  ${YELLOW}║${NC}  Server:  ${BOLD}${_server:-not set}${NC}"
+        echo -e "  ${YELLOW}║${NC}  Key:     ${BOLD}${ENCRYPTION_KEY:-not set}${NC}"
+        echo -e "  ${YELLOW}║${NC}  Version: ${BOLD}$(_installed_paqet_version)${NC} (must be the same on server and clients)"
+        echo -e "  ${YELLOW}╚═══════════════════════════════════════════════════════════╝${NC}"
+        echo ""
+        if [ "$ROLE" = "client" ] && [ "${ROUTING_MODE:-socks5}" = "forward" ]; then
+            echo -e "  ${DIM}Port forwarding: port ${FORWARD_PORT:-14000} -> ${FORWARD_TARGET} (tcp+udp)${NC}"
+        else
+            echo -e "  ${DIM}Client proxy: 127.0.0.1:${SOCKS_PORT:-1080} (SOCKS5)${NC}"
+        fi
+        echo ""
+    fi
+
+    if _gfk_installed; then
+        local gfk_ip="$GFK_SERVER_IP"
+        [ "$ROLE" = "server" ] && gfk_ip=$(_public_ip "$gfk_ip")
+        echo -e "  ${MAGENTA}${BOLD}━━━ GFW-KNOCKER ━━━${NC}"
+        echo ""
+        echo -e "  ${YELLOW}╔═══════════════════════════════════════════════════════════╗${NC}"
+        echo -e "  ${YELLOW}║${NC}  Server IP:  ${BOLD}${gfk_ip:-not set}${NC}"
+        echo -e "  ${YELLOW}║${NC}  Auth Code:  ${BOLD}${GFK_AUTH_CODE:-not set}${NC}"
+        echo -e "  ${YELLOW}║${NC}  Mappings:   ${BOLD}${GFK_PORT_MAPPINGS:-14000:443}${NC}"
+        echo -e "  ${YELLOW}╚═══════════════════════════════════════════════════════════╝${NC}"
+        echo ""
+        echo -e "  ${DIM}VIO port: ${GFK_VIO_PORT:-45000} | QUIC port: ${GFK_QUIC_PORT:-25000} | TCP flags: ${GFK_TCP_FLAGS:-AP}${NC}"
+        echo -e "  ${DIM}Client proxy: 127.0.0.1:$(_gfk_socks_port) (SOCKS5)${NC}"
+        echo ""
+    fi
+    if _paqet_installed || _gfk_installed; then export_config_string; fi
+}
+
 show_connection_info() {
-    clear
+    _has_tty && clear 2>/dev/null
     echo -e "${CYAN}═══════════════════════════════════════════════════════════════${NC}"
     echo -e "${BOLD}  CLIENT CONNECTION INFO${NC}"
     echo -e "${CYAN}═══════════════════════════════════════════════════════════════${NC}"
@@ -7991,77 +5431,252 @@ show_connection_info() {
 
     _load_settings
 
-    local local_ip
-    local_ip=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{print $7; exit}' || hostname -I 2>/dev/null | awk '{print $1}' || echo "unknown")
-
-    local paqet_installed=false
-    local gfk_installed=false
-    [ -f "$INSTALL_DIR/bin/paqet" ] && paqet_installed=true
-    if [ "$ROLE" = "server" ]; then
-        [ -d "$GFK_DIR" ] && [ -f "$GFK_DIR/quic_server.py" ] && gfk_installed=true
-    else
-        [ -d "$GFK_DIR" ] && [ -f "$GFK_DIR/quic_client.py" ] && gfk_installed=true
-    fi
-
-    if [ "$paqet_installed" = true ]; then
-        echo -e "  ${GREEN}${BOLD}━━━ PAQET ━━━${NC}"
-        echo ""
-        local paqet_port="${LISTEN_PORT:-8443}"
-        local paqet_key="${ENCRYPTION_KEY:-not set}"
-        # Try to get key from config if not in settings
-        if [ "$paqet_key" = "not set" ] && [ -f "$INSTALL_DIR/config.yaml" ]; then
-            paqet_key=$(grep -E "^key:" "$INSTALL_DIR/config.yaml" 2>/dev/null | awk '{print $2}' | tr -d '"' || echo "not set")
-        fi
-        echo -e "  ${YELLOW}╔═══════════════════════════════════════════════════════════╗${NC}"
-        echo -e "  ${YELLOW}║${NC}  Server:  ${BOLD}${local_ip}:${paqet_port}${NC}"
-        echo -e "  ${YELLOW}║${NC}  Key:     ${BOLD}${paqet_key}${NC}"
-        echo -e "  ${YELLOW}╚═══════════════════════════════════════════════════════════╝${NC}"
-        echo ""
-        echo -e "  ${DIM}Client proxy: 127.0.0.1:1080 (SOCKS5)${NC}"
-        echo ""
-    fi
-
-    if [ "$gfk_installed" = true ]; then
-        echo -e "  ${MAGENTA}${BOLD}━━━ GFW-KNOCKER ━━━${NC}"
-        echo ""
-        local gfk_ip="${GFK_SERVER_IP:-$local_ip}"
-        local gfk_auth="${GFK_AUTH_CODE:-not set}"
-        local gfk_mappings="${GFK_PORT_MAPPINGS:-14000:443}"
-        echo -e "  ${YELLOW}╔═══════════════════════════════════════════════════════════╗${NC}"
-        echo -e "  ${YELLOW}║${NC}  Server IP:  ${BOLD}${gfk_ip}${NC}"
-        echo -e "  ${YELLOW}║${NC}  Auth Code:  ${BOLD}${gfk_auth}${NC}"
-        echo -e "  ${YELLOW}║${NC}  Mappings:   ${BOLD}${gfk_mappings}${NC}"
-        echo -e "  ${YELLOW}╚═══════════════════════════════════════════════════════════╝${NC}"
-        echo ""
-        echo -e "  ${DIM}VIO port: ${GFK_VIO_PORT:-45000} | QUIC port: ${GFK_QUIC_PORT:-25000}${NC}"
-        local _gfk_proxy_port
-        if [ -n "${GFK_SOCKS_VIO_PORT:-}" ]; then
-            _gfk_proxy_port="$GFK_SOCKS_VIO_PORT"
-        else
-            _gfk_proxy_port=$(echo "${GFK_PORT_MAPPINGS:-14000:443}" | cut -d, -f1 | cut -d: -f1)
-        fi
-        echo -e "  ${DIM}Client proxy: 127.0.0.1:${_gfk_proxy_port} (SOCKS5)${NC}"
-        echo ""
-    fi
-
-    if [ "$paqet_installed" = false ] && [ "$gfk_installed" = false ]; then
+    _print_connection_info
+    if ! _paqet_installed && ! _gfk_installed; then
         echo -e "  ${YELLOW}No backends installed yet.${NC}"
         echo ""
         echo "  Run 'sudo paqctl menu' and select 'Settings & Tools'"
         echo "  to install a backend."
         echo ""
-        echo -e "${CYAN}═══════════════════════════════════════════════════════════════${NC}"
-        echo ""
-    else
-        export_config_string
     fi
 
-    read -n 1 -s -r -p "  Press any key to return..." < /dev/tty || true
+    _has_tty && read -n 1 -s -r -p "  Press any key to return..." < /dev/tty
+    return 0
 }
 
 #═══════════════════════════════════════════════════════════════════════
 # Interactive Menu
 #═══════════════════════════════════════════════════════════════════════
+
+# With two backends and a new role, the other backend's config is for the old role
+_sync_other_backend() {
+    if [ "$BACKEND" = "gfw-knocker" ]; then
+        _paqet_installed && [ -f "$INSTALL_DIR/config.yaml" ] || return 0
+        [ "$(_yaml_value role)" = "$ROLE" ] && return 0
+        generate_paqet_yaml "$INSTALL_DIR/config.yaml" &>/dev/null && return 0
+        rm -f "$INSTALL_DIR/config.yaml"
+        touch "$INSTALL_DIR/.stopped-paqet"
+        log_warn "paqet needs new settings for the ${ROLE} role. Start it with: sudo paqctl start-paqet"
+    else
+        _gfk_installed || return 0
+        [ -n "$GFK_AUTH_CODE" ] && generate_gfk_config &>/dev/null && return 0
+        rm -f "$GFK_DIR/parameters.py"
+        touch "$INSTALL_DIR/.stopped-gfk"
+        log_warn "gfw-knocker needs new settings for the ${ROLE} role."
+    fi
+}
+
+_wizard() {
+    local input
+    echo ""
+    echo -e "${CYAN}═══════════════════════════════════════════════════════════════${NC}"
+    echo -e "${BOLD}  PAQCTL CONFIGURATION WIZARD${NC}"
+    echo -e "${CYAN}═══════════════════════════════════════════════════════════════${NC}"
+    echo ""
+    echo -e "${BOLD}Select backend:${NC}"
+    echo "  1. paqet       (Go/KCP, built-in SOCKS5, single binary)"
+    echo "  2. gfw-knocker (Python/QUIC, port forwarding + SOCKS5)"
+    echo ""
+    input=""
+    read -p "  Enter choice [1/2]: " input < /dev/tty || true
+    if [ "$input" = "2" ]; then BACKEND="gfw-knocker"; else BACKEND="paqet"; fi
+    echo ""
+    log_info "Selected backend: $BACKEND"
+    echo ""
+
+    echo -e "${BOLD}Select role:${NC}"
+    echo "  1. Server  (accept connections from clients)"
+    echo "  2. Client  (connect to a server, provides SOCKS5 proxy)"
+    echo ""
+    input=""
+    read -p "  Enter choice [1/2]: " input < /dev/tty || true
+    case "$input" in
+        1) ROLE="server" ;;
+        2) ROLE="client" ;;
+        *) log_warn "No valid choice. Defaulting to server."; ROLE="server" ;;
+    esac
+    echo ""
+    log_info "Selected role: $ROLE"
+    echo ""
+
+    if [ "$BACKEND" = "gfw-knocker" ]; then
+        if [ "$ROLE" = "server" ] && ! check_xray_installed && ! _use_systemd; then
+            log_error "A GFK server needs systemd, because the Xray installer requires it. Use the paqet backend here."
+            return 1
+        fi
+        if [ "$ROLE" = "server" ] && [ -z "$GFK_SERVER_IP" ]; then
+            detect_network
+            GFK_SERVER_IP=$(_public_ip "$DETECTED_IP")
+            echo ""
+        fi
+        _change_config_gfk || return 1
+    else
+        _ask_paqet_config || return 1
+        select_performance_profile
+    fi
+
+    echo ""
+    input=""
+    read -p "  Enable OS Kernel Turbo Mode (BBR + 32MB Buffers)? [Y/n]: " input < /dev/tty || true
+    if [[ "$input" =~ ^[nN] ]]; then TURBO_ENABLED="false"; else TURBO_ENABLED="true"; fi
+    input=""
+    read -p "  Enable Self-Healing Watchdog (Auto-Recovery Service)? [Y/n]: " input < /dev/tty || true
+    if [[ "$input" =~ ^[nN] ]]; then WATCHDOG_ENABLED="false"; else WATCHDOG_ENABLED="true"; fi
+    echo ""
+    return 0
+}
+
+# A reinstall that fails must not leave the old tunnel stopped
+_install_failed() {
+    if [ "$_was_running" = true ]; then
+        log_info "Starting the previous setup again..."
+        "$INSTALL_DIR/paqctl" start
+    fi
+    exit 1
+}
+
+# Steps 3 to 7 of the installer
+install_paqctl() {
+    local _try=1 _started=true choice="" _had_settings=false _was_running=false _had_gfk=false
+    [ -f "$INSTALL_DIR/settings.conf" ] && _had_settings=true
+    is_running && _was_running=true
+    _gfk_installed && _had_gfk=true
+
+    log_info "Step 3/7: Configuration..."
+    # Nothing is saved until every answer is valid
+    _WIZARD=1
+    until _wizard; do
+        _load_settings
+        if [ $_try -ge 3 ] || ! _has_tty; then
+            log_error "Setup was not completed. Run the installer again."
+            exit 1
+        fi
+        _try=$((_try + 1))
+        log_warn "Please answer the questions again."
+    done
+    unset _WIZARD
+
+    log_info "Step 4/7: Setting up ${BACKEND} backend..."
+    if [ "$_had_settings" = true ]; then
+        # Stop with the saved settings, because they hold the old role, ports and backend
+        "$INSTALL_DIR/paqctl" stop &>/dev/null || true
+    fi
+    if [ "$BACKEND" = "gfw-knocker" ]; then
+        if ! _install_gfk_components; then
+            log_error "The GFK setup failed. Fix the problem above and run the installer again."
+            # Without this the half installed backend would count as installed
+            [ "$_had_gfk" = false ] && rm -f "$GFK_DIR"/quic_*.py
+            _install_failed
+        fi
+        _paqet_installed && touch "$INSTALL_DIR/.stopped-paqet"
+        rm -f "$INSTALL_DIR/.stopped-gfk"
+    else
+        if [ "$(_installed_paqet_version)" = "$PAQET_VERSION_PINNED" ]; then
+            log_success "paqet ${PAQET_VERSION_PINNED} is already installed"
+        elif ! download_paqet "$PAQET_VERSION_PINNED"; then
+            log_error "paqet could not be installed. Fix the problem above and run the installer again."
+            _install_failed
+        fi
+        PAQET_VERSION="$PAQET_VERSION_PINNED"
+        generate_paqet_yaml "$INSTALL_DIR/config.yaml" || _install_failed
+        log_success "Configuration saved to $INSTALL_DIR/config.yaml"
+        _gfk_installed && touch "$INSTALL_DIR/.stopped-gfk"
+        rm -f "$INSTALL_DIR/.stopped-paqet"
+    fi
+    save_settings || exit 1
+    _sync_other_backend
+    echo ""
+
+    log_info "Step 5/7: Firewall setup..."
+    # Rules of an earlier role or port
+    _remove_all_paqctl_firewall_rules
+    if [ -n "$(_firewall_rules)" ]; then
+        log_info "The service adds the needed rules at every start"
+    else
+        log_info "Client mode - no firewall rules needed"
+    fi
+    echo ""
+
+    log_info "Step 6/7: Setting up service..."
+    _setup_service
+    _setup_logrotate
+    if [ "$TURBO_ENABLED" = "true" ]; then
+        apply_turbo_mode
+    elif [ -f /etc/sysctl.d/99-paqctl-turbo.conf ]; then
+        remove_turbo_mode
+    fi
+    if [ "$WATCHDOG_ENABLED" = "true" ]; then
+        manage_watchdog enable
+    elif [ "$_had_settings" = true ]; then
+        manage_watchdog disable
+    fi
+    echo ""
+
+    log_info "Step 7/7: Starting ${BACKEND}..."
+    start_paqet || _started=false
+
+    echo ""
+    echo -e "${GREEN}═══════════════════════════════════════════════════════════════${NC}"
+    if [ "$_started" = true ]; then
+        echo -e "${GREEN}${BOLD}  INSTALLATION COMPLETE!${NC}"
+    else
+        echo -e "${RED}${BOLD}  INSTALLED, BUT ${BACKEND} DID NOT START${NC}"
+        echo -e "  Check: ${BOLD}sudo paqctl logs${NC} and ${BOLD}sudo paqctl health${NC}"
+    fi
+    echo -e "${GREEN}═══════════════════════════════════════════════════════════════${NC}"
+    echo ""
+    echo -e "  Backend:    ${BOLD}${BACKEND}${NC}"
+    echo -e "  Role:       ${BOLD}${ROLE}${NC}"
+    if [ "$ROLE" = "server" ]; then
+        if [ "$BACKEND" = "gfw-knocker" ]; then
+            if [ "${XRAY_PANEL_DETECTED:-false}" = "true" ]; then
+                echo -e "  Xray:       ${BOLD}existing panel, reachable on the client at 127.0.0.1:${GFK_PORT_MAPPINGS%%:*}${NC}"
+            else
+                echo -e "  Xray:       ${BOLD}SOCKS5 proxy installed${NC}"
+            fi
+            echo -e "  ${YELLOW}Allow TCP port ${GFK_VIO_PORT} in your provider's firewall.${NC}"
+        else
+            echo -e "  ${YELLOW}Allow TCP port ${LISTEN_PORT} in your provider's firewall.${NC}"
+        fi
+        echo ""
+        echo -e "${YELLOW}${BOLD}  CLIENT CONNECTION INFO - SAVE THIS!${NC}"
+        echo ""
+        _print_connection_info
+    else
+        if [ "$BACKEND" = "paqet" ] && [ "$ROUTING_MODE" = "forward" ]; then
+            echo -e "  Server:     ${BOLD}${REMOTE_SERVER}${NC}"
+            echo -e "  Forward:    ${BOLD}port ${FORWARD_PORT} -> ${FORWARD_TARGET} (tcp+udp)${NC}"
+        else
+            local _port="$SOCKS_PORT" _server="$REMOTE_SERVER"
+            [ "$BACKEND" = "gfw-knocker" ] && _port=$(_gfk_socks_port) && _server="$GFK_SERVER_IP"
+            echo -e "  Server:     ${BOLD}${_server}${NC}"
+            echo -e "  SOCKS5:     ${BOLD}127.0.0.1:${_port}${NC}"
+        fi
+        [ "$BACKEND" = "paqet" ] && echo -e "  Version:    ${BOLD}$(_installed_paqet_version)${NC} ${YELLOW}(the server must run the same version)${NC}"
+        echo ""
+        echo -e "  ${YELLOW}Test your connection:${NC}  ${BOLD}sudo paqctl health${NC}"
+    fi
+
+    echo ""
+    echo -e "  ${CYAN}Management commands:${NC}"
+    echo "    sudo paqctl menu       Interactive menu"
+    echo "    sudo paqctl status     Check status"
+    echo "    sudo paqctl health     Health check"
+    echo "    sudo paqctl logs       View logs"
+    echo "    sudo paqctl info       Connection info for clients"
+    echo "    sudo paqctl update     Check for updates"
+    echo "    sudo paqctl help       All commands"
+    echo ""
+    if _has_tty; then
+        echo -e "  ${CYAN}Press Y to open the management menu, or any other key to exit...${NC}"
+        read -n 1 -r choice < /dev/tty || true
+        echo ""
+        [[ "$choice" =~ ^[Yy]$ ]] && exec "$INSTALL_DIR/paqctl" menu
+    fi
+    echo -e "  ${GREEN}Run 'sudo paqctl menu' when ready.${NC}"
+    echo ""
+    [ "$_started" = true ]
+}
 
 show_menu() {
     # Auto-fix systemd service if in failed state
@@ -8081,6 +5696,8 @@ show_menu() {
 
     while true; do
         if [ "$redraw" = true ]; then
+            # Another terminal may have changed something
+            _load_settings
             # Re-check what's installed each redraw
             paqet_installed=false
             gfk_installed=false
@@ -8113,10 +5730,11 @@ show_menu() {
                 if [ "$ROLE" = "server" ]; then
                     _paqet_info="Port: ${LISTEN_PORT:-8443}"
                 else
-                    _paqet_info="Server: ${REMOTE_SERVER:-N/A}"
+                    _paqet_info="Server: ${REMOTE_SERVER:-N/A}  |  SOCKS5: 127.0.0.1:${SOCKS_PORT:-1080}"
+                    [ "${ROUTING_MODE:-socks5}" = "forward" ] && _paqet_info="Server: ${REMOTE_SERVER:-N/A}  |  Forward: ${FORWARD_PORT:-14000}"
                 fi
                 if is_paqet_running; then
-                    echo -e "  Paqet:       ${GREEN}● Running${NC}  |  ${_paqet_info}  |  SOCKS5: 127.0.0.1:${SOCKS_PORT:-1080}"
+                    echo -e "  Paqet:       ${GREEN}● Running${NC}  |  ${_paqet_info}"
                 else
                     echo -e "  Paqet:       ${RED}○ Stopped${NC}  |  ${_paqet_info}"
                 fi
@@ -8127,13 +5745,9 @@ show_menu() {
             # GFK status
             if [ "$gfk_installed" = true ]; then
                 if is_gfk_running; then
-                    local _gfk_sv
-                    if [ -n "${GFK_SOCKS_VIO_PORT:-}" ]; then
-                        _gfk_sv="$GFK_SOCKS_VIO_PORT"
-                    else
-                        _gfk_sv=$(echo "${GFK_PORT_MAPPINGS:-14000:443}" | cut -d, -f1 | cut -d: -f1)
-                    fi
-                    echo -e "  GFK:         ${GREEN}● Running${NC}  |  VIO: ${GFK_VIO_PORT:-45000}  |  SOCKS5: 127.0.0.1:${_gfk_sv}"
+                    local _gfk_info=""
+                    [ "$ROLE" = "client" ] && _gfk_info="  |  SOCKS5: 127.0.0.1:$(_gfk_socks_port)"
+                    echo -e "  GFK:         ${GREEN}● Running${NC}  |  VIO: ${GFK_VIO_PORT:-45000}${_gfk_info}"
                 else
                     echo -e "  GFK:         ${RED}○ Stopped${NC}  |  VIO: ${GFK_VIO_PORT:-45000}"
                 fi
@@ -8186,7 +5800,7 @@ show_menu() {
             echo "  r. Quick Restart Service"
             echo "  b. Toggle Auto-start on Boot"
             echo "  8. Settings & Tools"
-            echo -e "  ${GREEN}t. Performance Tuning & Supercharging (v1.1.0)${NC}"
+            echo -e "  ${GREEN}t. Performance Tuning & Supercharging${NC}"
             echo -e "  ${YELLOW}c. Connection Info${NC}"
             echo "  i. Info & Help"
             echo -e "  ${RED}u. Uninstall${NC}"
@@ -8236,29 +5850,20 @@ show_menu() {
             a|A)
                 if [ "$paqet_installed" = true ] && [ "$gfk_installed" = true ]; then
                     if is_paqet_running && is_gfk_running; then
-                        # Stop all
-                        stop_paqet_backend
-                        stop_gfk_backend
+                        stop_paqet
                     elif ! is_paqet_running && ! is_gfk_running; then
-                        # Start all
-                        start_paqet_backend
-                        start_gfk_backend
+                        _start_all
                     else
                         # Mixed state - ask user
                         echo ""
                         echo "  1. Start all backends"
                         echo "  2. Stop all backends"
                         echo -n "  Choice: "
+                        local subchoice=""
                         read subchoice < /dev/tty || true
                         case "$subchoice" in
-                            1)
-                                [ "$paqet_installed" = true ] && ! is_paqet_running && start_paqet_backend
-                                [ "$gfk_installed" = true ] && ! is_gfk_running && start_gfk_backend
-                                ;;
-                            2)
-                                is_paqet_running && stop_paqet_backend
-                                is_gfk_running && stop_gfk_backend
-                                ;;
+                            1) _start_all ;;
+                            2) stop_paqet ;;
                         esac
                     fi
                     read -n 1 -s -r -p "  Press any key to return..." < /dev/tty || true
@@ -8266,24 +5871,12 @@ show_menu() {
                 redraw=true
                 ;;
             r|R) restart_paqet; read -n 1 -s -r -p "  Press any key to return..." < /dev/tty || true; redraw=true ;;
-            b|B)
-                if command -v systemctl &>/dev/null && [ -d /run/systemd/system ]; then
-                    if systemctl is-enabled paqctl.service &>/dev/null; then
-                        systemctl disable paqctl.service 2>/dev/null || true
-                        log_info "Auto-start on boot DISABLED"
-                    else
-                        systemctl enable paqctl.service 2>/dev/null || true
-                        log_success "Auto-start on boot ENABLED"
-                    fi
-                else
-                    log_warn "Systemd not detected or supported for toggle."
-                fi
-                read -n 1 -s -r -p "  Press any key to return..." < /dev/tty || true; redraw=true ;;
+            b|B) _toggle_autostart; read -n 1 -s -r -p "  Press any key to return..." < /dev/tty || true; redraw=true ;;
             8) show_settings_menu; redraw=true ;;
             t|T) tune_menu; redraw=true ;;
             c|C) show_connection_info; redraw=true ;;
             i|I) show_info_menu; redraw=true ;;
-            u|U) uninstall_paqctl; exit 0 ;;
+            u|U) uninstall_paqctl && exit 0; redraw=true ;;
             0) echo "  Exiting."; exit 0 ;;
             "") ;;
             *) echo -e "  ${RED}Invalid choice: ${NC}${YELLOW}$choice${NC}" ;;
@@ -8304,8 +5897,8 @@ case "${1:-menu}" in
     stop-paqet)       stop_paqet_backend ;;
     start-gfk)        start_gfk_backend ;;
     stop-gfk)         stop_gfk_backend ;;
-    start-all)        start_paqet_backend; start_gfk_backend ;;
-    stop-all)         stop_paqet_backend; stop_gfk_backend ;;
+    start-all)        _start_all ;;
+    stop-all)         stop_paqet ;;
     logs)             show_logs ;;
     health)           health_check ;;
     update)           update_paqet ;;
@@ -8330,17 +5923,22 @@ case "${1:-menu}" in
     watchdog)         manage_watchdog "${2:-status}" ;;
     tune|tuning)      tune_menu ;;
     info|details|client) show_connection_info ;;
-    enable|boot-enable)
-        if command -v systemctl &>/dev/null; then systemctl enable paqctl.service && log_success "Auto-start enabled"; fi ;;
-    disable|boot-disable)
-        if command -v systemctl &>/dev/null; then systemctl disable paqctl.service && log_success "Auto-start disabled"; fi ;;
+    enable|boot-enable)   _toggle_autostart enable ;;
+    disable|boot-disable) _toggle_autostart disable ;;
     telegram)         show_telegram_menu ;;
     uninstall)        uninstall_paqctl ;;
     version)          show_version ;;
     help|--help|-h)   show_help ;;
     menu)             show_menu ;;
-    _apply-firewall)  _apply_firewall ;;
+    # Internal commands, used by the services, the installer and the updater
+    _apply-firewall)  rm -f "$INSTALL_DIR/.stopped" /run/paqctl.stopped; _apply_firewall ;;
     _remove-firewall) _remove_firewall ;;
+    _remove-all-firewall) _remove_all_paqctl_firewall_rules ;;
+    _setup-service)   _setup_service ;;
+    _setup-logrotate) _setup_logrotate ;;
+    _refresh)         _refresh_components ;;
+    _install)         install_paqctl ;;
+    _update-backends) _update_backends ;;
     *)
         echo -e "${RED}Unknown command: $1${NC}"
         echo "Run 'sudo paqctl help' for usage."
@@ -8349,12 +5947,11 @@ case "${1:-menu}" in
 esac
 MANAGEMENT
 
-    # Replace placeholder
-    sed "s#REPLACE_ME_INSTALL_DIR#$INSTALL_DIR#g" "$tmp_script" > "$tmp_script.sed" && mv "$tmp_script.sed" "$tmp_script"
-
-    if ! chmod +x "$tmp_script"; then
-        log_error "Failed to make management script executable"
-        rm -f "$tmp_script"
+    # Replace the placeholder. A full disk must not replace a working script with a cut-off one
+    if ! sed "s#REPLACE_ME_INSTALL_DIR#$INSTALL_DIR#g" "$tmp_script" > "$tmp_script.sed" || \
+       ! mv "$tmp_script.sed" "$tmp_script" || ! bash -n "$tmp_script" 2>/dev/null || ! chmod 755 "$tmp_script"; then
+        log_error "Failed to write the management script (is the disk full?)"
+        rm -f "$tmp_script" "$tmp_script.sed"
         return 1
     fi
     if ! mv -f "$tmp_script" "$INSTALL_DIR/paqctl"; then
@@ -8364,9 +5961,10 @@ MANAGEMENT
     fi
 
     # Create symlink
-    rm -f /usr/local/bin/paqctl 2>/dev/null
+    mkdir -p /usr/local/bin
     if ! ln -sf "$INSTALL_DIR/paqctl" /usr/local/bin/paqctl; then
-        log_warn "Failed to create symlink /usr/local/bin/paqctl"
+        log_error "Failed to create /usr/local/bin/paqctl"
+        return 1
     fi
 
     log_success "Management script installed → /usr/local/bin/paqctl"
@@ -8376,373 +5974,56 @@ MANAGEMENT
 # Main Installation Flow
 #═══════════════════════════════════════════════════════════════════════
 
-_load_settings() {
-    [ -f "$INSTALL_DIR/settings.conf" ] || return 0
-    # Safe settings loading without eval
-    while IFS='=' read -r key value; do
-        [[ "$key" =~ ^[A-Z_][A-Z_0-9]*$ ]] || continue
-        value="${value#\"}"; value="${value%\"}"
-        # Skip values with dangerous shell characters
-        [[ "$value" =~ [\`\$\(] ]] && continue
-        case "$key" in
-            BACKEND) BACKEND="$value" ;;
-            ROLE) ROLE="$value" ;;
-            PAQET_VERSION) PAQET_VERSION="$value" ;;
-            PAQCTL_VERSION) PAQCTL_VERSION="$value" ;;
-            LISTEN_PORT) [[ "$value" =~ ^[0-9]*$ ]] && LISTEN_PORT="$value" ;;
-            SOCKS_PORT) [[ "$value" =~ ^[0-9]*$ ]] && SOCKS_PORT="$value" ;;
-            INTERFACE) INTERFACE="$value" ;;
-            LOCAL_IP) LOCAL_IP="$value" ;;
-            GATEWAY_MAC) GATEWAY_MAC="$value" ;;
-            ENCRYPTION_KEY) ENCRYPTION_KEY="$value" ;;
-            PAQET_TCP_LOCAL_FLAG) [[ "$value" =~ ^[FSRPAUEC]+(,[FSRPAUEC]+)*$ ]] && PAQET_TCP_LOCAL_FLAG="$value" ;;
-            PAQET_TCP_REMOTE_FLAG) [[ "$value" =~ ^[FSRPAUEC]+(,[FSRPAUEC]+)*$ ]] && PAQET_TCP_REMOTE_FLAG="$value" ;;
-            REMOTE_SERVER) REMOTE_SERVER="$value" ;;
-            GFK_VIO_PORT) [[ "$value" =~ ^[0-9]*$ ]] && GFK_VIO_PORT="$value" ;;
-            GFK_VIO_CLIENT_PORT) [[ "$value" =~ ^[0-9]*$ ]] && GFK_VIO_CLIENT_PORT="$value" ;;
-            GFK_QUIC_PORT) [[ "$value" =~ ^[0-9]*$ ]] && GFK_QUIC_PORT="$value" ;;
-            GFK_QUIC_CLIENT_PORT) [[ "$value" =~ ^[0-9]*$ ]] && GFK_QUIC_CLIENT_PORT="$value" ;;
-            GFK_AUTH_CODE) GFK_AUTH_CODE="$value" ;;
-            GFK_PORT_MAPPINGS) GFK_PORT_MAPPINGS="$value" ;;
-            GFK_SOCKS_PORT) [[ "$value" =~ ^[0-9]*$ ]] && GFK_SOCKS_PORT="$value" ;;
-            GFK_SOCKS_VIO_PORT) [[ "$value" =~ ^[0-9]*$ ]] && GFK_SOCKS_VIO_PORT="$value" ;;
-            XRAY_PANEL_DETECTED) XRAY_PANEL_DETECTED="$value" ;;
-            MICROSOCKS_PORT) [[ "$value" =~ ^[0-9]*$ ]] && MICROSOCKS_PORT="$value" ;;
-            GFK_SERVER_IP) GFK_SERVER_IP="$value" ;;
-            GFK_TCP_FLAGS) [[ "$value" =~ ^[FSRPAUEC]+$ ]] && GFK_TCP_FLAGS="$value" ;;
-            TELEGRAM_BOT_TOKEN) TELEGRAM_BOT_TOKEN="$value" ;;
-            TELEGRAM_CHAT_ID) TELEGRAM_CHAT_ID="$value" ;;
-            TELEGRAM_INTERVAL) [[ "$value" =~ ^[0-9]+$ ]] && TELEGRAM_INTERVAL="$value" ;;
-            TELEGRAM_ENABLED) TELEGRAM_ENABLED="$value" ;;
-            TELEGRAM_ALERTS_ENABLED) TELEGRAM_ALERTS_ENABLED="$value" ;;
-            TELEGRAM_DAILY_SUMMARY) TELEGRAM_DAILY_SUMMARY="$value" ;;
-            TELEGRAM_WEEKLY_SUMMARY) TELEGRAM_WEEKLY_SUMMARY="$value" ;;
-            TELEGRAM_SERVER_LABEL) TELEGRAM_SERVER_LABEL="$value" ;;
-            TELEGRAM_START_HOUR) [[ "$value" =~ ^[0-9]+$ ]] && TELEGRAM_START_HOUR="$value" ;;
-        esac
-    done < <(grep '^[A-Z_][A-Z_0-9]*=' "$INSTALL_DIR/settings.conf")
-}
-
-# Handle --update-components flag (called during self-update)
-if [ "${1:-}" = "--update-components" ]; then
-    INSTALL_DIR="${INSTALL_DIR:-/opt/paqctl}"
-    _load_settings
-    create_management_script
-    exit 0
-fi
-
 main() {
     check_root
     print_header
 
     # Check if already installed
-    if [ -f "$INSTALL_DIR/settings.conf" ] && { [ -x "$INSTALL_DIR/bin/paqet" ] || [ -f "$GFK_DIR/mainserver.py" ]; }; then
-        _load_settings
-        log_info "paqctl is already installed (backend: ${BACKEND:-paqet})."
+    if [ -f "$INSTALL_DIR/settings.conf" ] && { [ -x "$INSTALL_DIR/bin/paqet" ] || [ -f "$INSTALL_DIR/gfk/mainserver.py" ]; }; then
+        log_info "paqctl is already installed."
         echo ""
         echo "  1. Reinstall / Reconfigure"
         echo "  2. Open menu  (same as: sudo paqctl menu)"
         echo "  3. Exit"
         echo ""
+        local choice=""
+        { : < /dev/tty; } 2>/dev/null || { log_warn "No terminal to ask on. Nothing was changed."; exit 0; }
         read -p "  Choice [1-3]: " choice < /dev/tty || true
         case "$choice" in
             1) log_info "Reinstalling..." ;;
-            2) exec /usr/local/bin/paqctl menu ;;
+            2) exec "$INSTALL_DIR/paqctl" menu ;;
             *) exit 0 ;;
         esac
     fi
 
-    # Step 1: Detect OS
     log_info "Step 1/7: Detecting operating system..."
     detect_os
     echo ""
 
-    # Step 2: Install dependencies
     log_info "Step 2/7: Installing dependencies..."
     check_dependencies
+    create_management_script || exit 1
     echo ""
 
-    # Step 3: Configuration wizard (determines backend + role + config)
-    log_info "Step 3/7: Configuration..."
-    run_config_wizard
-    echo ""
-
-    # Step 4: Backend-specific dependencies and download
-    log_info "Step 4/7: Setting up ${BACKEND} backend..."
-    if [ "$BACKEND" = "gfw-knocker" ]; then
-        install_python_deps || { log_error "Failed to install Python dependencies"; exit 1; }
-        download_gfk || { log_error "Failed to download GFK"; exit 1; }
-        generate_gfk_certs || { log_error "Failed to generate certificates"; exit 1; }
-        if [ "$ROLE" = "server" ]; then
-            # Install Xray SOCKS5 proxy (adds alongside panel if detected)
-            setup_xray_for_gfk || { log_error "Failed to setup Xray"; exit 1; }
-            # Regenerate config if mappings changed (panel detected → SOCKS5 added)
-            if [ "${XRAY_PANEL_DETECTED:-false}" = "true" ]; then
-                generate_gfk_config || { log_error "Failed to regenerate GFK config"; exit 1; }
-            fi
-        elif [ "$ROLE" = "client" ]; then
-            create_gfk_client_wrapper || { log_error "Failed to create client wrapper"; exit 1; }
-        fi
-        PAQET_VERSION="$GFK_VERSION_PINNED"
-        log_info "Using GFK ${PAQET_VERSION} (pinned for stability)"
-    else
-        # Fetch latest version from GitHub, fall back to pinned if API unreachable
-        PAQET_VERSION=$(curl -s --max-time 10 "$PAQET_API_URL" 2>/dev/null | grep -o '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | grep -o '"[^"]*"$' | tr -d '"')
-        if [ -z "$PAQET_VERSION" ] || ! _validate_version_tag "$PAQET_VERSION"; then
-            PAQET_VERSION="$PAQET_VERSION_PINNED"
-        fi
-        log_info "Installing paqet ${PAQET_VERSION}"
-        download_paqet "$PAQET_VERSION"
-    fi
-    echo ""
-
-    # Step 5: Apply firewall rules
-    log_info "Step 5/7: Firewall setup..."
-    if [ "$BACKEND" = "gfw-knocker" ]; then
-        if [ "$ROLE" = "server" ]; then
-            local _vio_port="${GFK_VIO_PORT:-45000}"
-            log_info "Blocking VIO TCP port $_vio_port (raw socket handles it)..."
-            if _is_firewalld_active; then
-                firewall-cmd --direct --query-rule ipv4 raw PREROUTING 0 -p tcp --dport "$_vio_port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || \
-                    firewall-cmd --direct --add-rule ipv4 raw PREROUTING 0 -p tcp --dport "$_vio_port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || true
-                firewall-cmd --direct --query-rule ipv4 raw OUTPUT 0 -p tcp --sport "$_vio_port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || \
-                    firewall-cmd --direct --add-rule ipv4 raw OUTPUT 0 -p tcp --sport "$_vio_port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || true
-                firewall-cmd --direct --query-rule ipv4 filter INPUT 0 -p tcp --dport "$_vio_port" -m comment --comment "paqctl" -j DROP 2>/dev/null || \
-                    firewall-cmd --direct --add-rule ipv4 filter INPUT 0 -p tcp --dport "$_vio_port" -m comment --comment "paqctl" -j DROP 2>/dev/null || \
-                    log_warn "Failed to add VIO INPUT DROP rule via firewalld"
-                firewall-cmd --direct --query-rule ipv4 filter OUTPUT 0 -p tcp --sport "$_vio_port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null || \
-                    firewall-cmd --direct --add-rule ipv4 filter OUTPUT 0 -p tcp --sport "$_vio_port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null || \
-                    log_warn "Failed to add VIO RST DROP rule via firewalld"
-                firewall-cmd --direct --query-rule ipv6 filter INPUT 0 -p tcp --dport "$_vio_port" -m comment --comment "paqctl" -j DROP 2>/dev/null || \
-                    firewall-cmd --direct --add-rule ipv6 filter INPUT 0 -p tcp --dport "$_vio_port" -m comment --comment "paqctl" -j DROP 2>/dev/null || true
-                firewall-cmd --direct --query-rule ipv6 filter OUTPUT 0 -p tcp --sport "$_vio_port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null || \
-                    firewall-cmd --direct --add-rule ipv6 filter OUTPUT 0 -p tcp --sport "$_vio_port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null || true
-                persist_iptables_rules
-            elif command -v iptables &>/dev/null; then
-                modprobe iptable_raw 2>/dev/null || true
-                iptables -t raw -C PREROUTING -p tcp --dport "$_vio_port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || \
-                    iptables -t raw -I PREROUTING 1 -p tcp --dport "$_vio_port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || true
-                iptables -t raw -C OUTPUT -p tcp --sport "$_vio_port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || \
-                    iptables -t raw -I OUTPUT 1 -p tcp --sport "$_vio_port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || true
-                iptables -C INPUT -p tcp --dport "$_vio_port" -m comment --comment "paqctl" -j DROP 2>/dev/null || \
-                    iptables -I INPUT 1 -p tcp --dport "$_vio_port" -m comment --comment "paqctl" -j DROP 2>/dev/null || \
-                    log_warn "Failed to add VIO INPUT DROP rule"
-                iptables -C OUTPUT -p tcp --sport "$_vio_port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null || \
-                    iptables -I OUTPUT 1 -p tcp --sport "$_vio_port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null || \
-                    log_warn "Failed to add VIO RST DROP rule"
-                if command -v ip6tables &>/dev/null; then
-                    ip6tables -C INPUT -p tcp --dport "$_vio_port" -m comment --comment "paqctl" -j DROP 2>/dev/null || \
-                        ip6tables -I INPUT 1 -p tcp --dport "$_vio_port" -m comment --comment "paqctl" -j DROP 2>/dev/null || true
-                    ip6tables -C OUTPUT -p tcp --sport "$_vio_port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null || \
-                        ip6tables -I OUTPUT 1 -p tcp --sport "$_vio_port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null || true
-                fi
-            else
-                log_warn "iptables not found - firewall rules cannot be applied"
-            fi
-        else
-            local _vio_client_port="${GFK_VIO_CLIENT_PORT:-40000}"
-            log_info "Applying NOTRACK + DROP rules for VIO client port $_vio_client_port..."
-            if _is_firewalld_active; then
-                firewall-cmd --direct --query-rule ipv4 raw PREROUTING 0 -p tcp --dport "$_vio_client_port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || \
-                    firewall-cmd --direct --add-rule ipv4 raw PREROUTING 0 -p tcp --dport "$_vio_client_port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || true
-                firewall-cmd --direct --query-rule ipv4 raw OUTPUT 0 -p tcp --sport "$_vio_client_port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || \
-                    firewall-cmd --direct --add-rule ipv4 raw OUTPUT 0 -p tcp --sport "$_vio_client_port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || true
-                firewall-cmd --direct --query-rule ipv4 filter INPUT 0 -p tcp --dport "$_vio_client_port" -m comment --comment "paqctl" -j DROP 2>/dev/null || \
-                    firewall-cmd --direct --add-rule ipv4 filter INPUT 0 -p tcp --dport "$_vio_client_port" -m comment --comment "paqctl" -j DROP 2>/dev/null || \
-                    log_warn "Failed to add VIO client INPUT DROP rule via firewalld"
-                firewall-cmd --direct --query-rule ipv4 filter OUTPUT 0 -p tcp --sport "$_vio_client_port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null || \
-                    firewall-cmd --direct --add-rule ipv4 filter OUTPUT 0 -p tcp --sport "$_vio_client_port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null || \
-                    log_warn "Failed to add VIO client RST DROP rule via firewalld"
-                firewall-cmd --direct --query-rule ipv6 filter INPUT 0 -p tcp --dport "$_vio_client_port" -m comment --comment "paqctl" -j DROP 2>/dev/null || \
-                    firewall-cmd --direct --add-rule ipv6 filter INPUT 0 -p tcp --dport "$_vio_client_port" -m comment --comment "paqctl" -j DROP 2>/dev/null || true
-                firewall-cmd --direct --query-rule ipv6 filter OUTPUT 0 -p tcp --sport "$_vio_client_port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null || \
-                    firewall-cmd --direct --add-rule ipv6 filter OUTPUT 0 -p tcp --sport "$_vio_client_port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null || true
-                persist_iptables_rules
-            elif command -v iptables &>/dev/null; then
-                modprobe iptable_raw 2>/dev/null || true
-                iptables -t raw -C PREROUTING -p tcp --dport "$_vio_client_port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || \
-                    iptables -t raw -I PREROUTING 1 -p tcp --dport "$_vio_client_port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || true
-                iptables -t raw -C OUTPUT -p tcp --sport "$_vio_client_port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || \
-                    iptables -t raw -I OUTPUT 1 -p tcp --sport "$_vio_client_port" -m comment --comment "paqctl" -j NOTRACK 2>/dev/null || true
-                iptables -C INPUT -p tcp --dport "$_vio_client_port" -m comment --comment "paqctl" -j DROP 2>/dev/null || \
-                    iptables -I INPUT 1 -p tcp --dport "$_vio_client_port" -m comment --comment "paqctl" -j DROP 2>/dev/null || \
-                    log_warn "Failed to add VIO client INPUT DROP rule"
-                iptables -C OUTPUT -p tcp --sport "$_vio_client_port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null || \
-                    iptables -I OUTPUT 1 -p tcp --sport "$_vio_client_port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null || \
-                    log_warn "Failed to add VIO client RST DROP rule"
-                if command -v ip6tables &>/dev/null; then
-                    ip6tables -C INPUT -p tcp --dport "$_vio_client_port" -m comment --comment "paqctl" -j DROP 2>/dev/null || \
-                        ip6tables -I INPUT 1 -p tcp --dport "$_vio_client_port" -m comment --comment "paqctl" -j DROP 2>/dev/null || true
-                    ip6tables -C OUTPUT -p tcp --sport "$_vio_client_port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null || \
-                        ip6tables -I OUTPUT 1 -p tcp --sport "$_vio_client_port" --tcp-flags RST RST -m comment --comment "paqctl" -j DROP 2>/dev/null || true
-                fi
-            else
-                log_warn "iptables not found - firewall rules cannot be applied"
-            fi
-        fi
-    elif [ "$ROLE" = "server" ]; then
-        apply_iptables_rules "$LISTEN_PORT"
-    else
-        log_info "Client mode - no firewall rules needed"
-    fi
-    echo ""
-
-    # Step 6: Create service + management script
-    log_info "Step 6/7: Setting up service..."
-    if ! mkdir -p "$INSTALL_DIR/bin" "$BACKUP_DIR"; then
-        log_error "Failed to create installation directories"
-        exit 1
-    fi
-    create_management_script
-    setup_service
-    setup_logrotate
-    # Save settings to persist version and config
-    save_settings
-    if [ "$TURBO_ENABLED" = "true" ]; then
-        /usr/local/bin/paqctl turbo 2>/dev/null || true
-    fi
-    if [ "$WATCHDOG_ENABLED" = "true" ]; then
-        /usr/local/bin/paqctl watchdog enable 2>/dev/null || true
-    fi
-    echo ""
-
-    # Step 7: Start the service
-    log_info "Step 7/7: Starting ${BACKEND}..."
-    if command -v systemctl &>/dev/null && [ -d /run/systemd/system ]; then
-        systemctl start paqctl.service 2>/dev/null
-    fi
-
-    sleep 2
-
-    # Final summary
-    echo ""
-    echo -e "${GREEN}═══════════════════════════════════════════════════════════════${NC}"
-    echo -e "${GREEN}${BOLD}  INSTALLATION COMPLETE!${NC}"
-    echo -e "${GREEN}═══════════════════════════════════════════════════════════════${NC}"
-    echo ""
-    echo -e "  Backend:    ${BOLD}${BACKEND}${NC}"
-    echo -e "  Role:       ${BOLD}${ROLE}${NC}"
-    echo -e "  Version:    ${BOLD}${PAQET_VERSION}${NC}"
-
-    if [ "$BACKEND" = "gfw-knocker" ]; then
-        if [ "$ROLE" = "server" ]; then
-            local _xray_port
-            _xray_port=$(echo "${GFK_PORT_MAPPINGS:-14000:443}" | cut -d: -f2 | cut -d, -f1)
-            echo -e "  VIO port:   ${BOLD}${GFK_VIO_PORT}${NC}"
-            echo -e "  QUIC port:  ${BOLD}${GFK_QUIC_PORT}${NC}"
-            if [ "${XRAY_PANEL_DETECTED:-false}" = "true" ]; then
-                echo -e "  Xray:       ${BOLD}Existing panel detected (forwarding to port ${_xray_port})${NC}"
-                if [ -n "${GFK_SOCKS_VIO_PORT:-}" ]; then
-                    echo -e "  SOCKS5:     ${BOLD}127.0.0.1:${GFK_SOCKS_PORT} (auto-added, VIO port ${GFK_SOCKS_VIO_PORT})${NC}"
-                    echo ""
-                    echo -e "  ${GREEN}✓ GFK forwards to panel + SOCKS5 proxy added${NC}"
-                else
-                    echo ""
-                    echo -e "  ${GREEN}✓ GFK forwards to panel${NC}"
-                fi
-                local _first_vio
-                _first_vio=$(echo "${GFK_PORT_MAPPINGS:-14000:443}" | cut -d: -f1 | cut -d, -f1)
-                echo -e "  ${YELLOW}! Panel users: configure Iran outbound → 127.0.0.1:${_first_vio}${NC}"
-                if [ -n "${GFK_SOCKS_VIO_PORT:-}" ]; then
-                    echo -e "  ${YELLOW}! Direct SOCKS5: use 127.0.0.1:${GFK_SOCKS_VIO_PORT} on client${NC}"
-                fi
-            else
-                echo -e "  Xray:       ${BOLD}127.0.0.1:${_xray_port} (SOCKS5)${NC}"
-                echo ""
-                echo -e "  ${GREEN}✓ Xray SOCKS5 proxy installed and running${NC}"
-            fi
-            echo ""
-            echo -e "${YELLOW}╔═══════════════════════════════════════════════════════════════╗${NC}"
-            echo -e "${YELLOW}║  ${BOLD}CLIENT CONNECTION INFO - SAVE THIS!${NC}${YELLOW}                          ║${NC}"
-            echo -e "${YELLOW}╠═══════════════════════════════════════════════════════════════╣${NC}"
-            echo -e "${YELLOW}║${NC}  Server IP:  ${BOLD}${GFK_SERVER_IP}${NC}"
-            echo -e "${YELLOW}║${NC}  Auth Code:  ${BOLD}${GFK_AUTH_CODE}${NC}"
-            echo -e "${YELLOW}║${NC}  Mappings:   ${BOLD}${GFK_PORT_MAPPINGS}${NC}"
-            if [ "${XRAY_PANEL_DETECTED:-false}" = "true" ] && [ -n "${GFK_SOCKS_VIO_PORT:-}" ]; then
-                echo -e "${YELLOW}║${NC}"
-                echo -e "${YELLOW}║${NC}  ${GREEN}Proxy port:  127.0.0.1:${GFK_SOCKS_VIO_PORT} (SOCKS5 — use this on client)${NC}"
-                local _panel_vio
-                _panel_vio=$(echo "${GFK_PORT_MAPPINGS:-14000:443}" | cut -d, -f1 | cut -d: -f1)
-                echo -e "${YELLOW}║${NC}  Panel port: 127.0.0.1:${_panel_vio} (vmess/vless — for panel-to-panel)"
-            elif [ "${XRAY_PANEL_DETECTED:-false}" = "true" ]; then
-                local _panel_vio
-                _panel_vio=$(echo "${GFK_PORT_MAPPINGS:-14000:443}" | cut -d, -f1 | cut -d: -f1)
-                echo -e "${YELLOW}║${NC}"
-                echo -e "${YELLOW}║${NC}  Panel port: 127.0.0.1:${_panel_vio} (vmess/vless — for panel-to-panel)"
-            else
-                local _proxy_vio
-                _proxy_vio=$(echo "${GFK_PORT_MAPPINGS:-14000:443}" | cut -d, -f1 | cut -d: -f1)
-                echo -e "${YELLOW}║${NC}"
-                echo -e "${YELLOW}║${NC}  ${GREEN}Proxy port:  127.0.0.1:${_proxy_vio} (SOCKS5 — use this on client)${NC}"
-            fi
-            echo -e "${YELLOW}╚═══════════════════════════════════════════════════════════════╝${NC}"
-        else
-            local _socks_vio
-            if [ -n "${GFK_SOCKS_VIO_PORT:-}" ]; then
-                _socks_vio="$GFK_SOCKS_VIO_PORT"
-            else
-                _socks_vio=$(echo "${GFK_PORT_MAPPINGS:-14000:443}" | cut -d, -f1 | cut -d: -f1)
-            fi
-            echo -e "  Server:     ${BOLD}${GFK_SERVER_IP}${NC}"
-            echo -e "  SOCKS5:     ${BOLD}127.0.0.1:${_socks_vio}${NC}"
-            echo ""
-            echo -e "  ${YELLOW}Test your proxy:${NC}"
-            echo -e "  ${BOLD}  curl --proxy socks5h://127.0.0.1:${_socks_vio} https://httpbin.org/ip${NC}"
-        fi
-    elif [ "$ROLE" = "server" ]; then
-        echo -e "  Port:       ${BOLD}${LISTEN_PORT}${NC}"
-        echo ""
-        echo -e "${YELLOW}╔═══════════════════════════════════════════════════════════════╗${NC}"
-        echo -e "${YELLOW}║  ${BOLD}CLIENT CONNECTION INFO - SAVE THIS!${NC}${YELLOW}                          ║${NC}"
-        echo -e "${YELLOW}╠═══════════════════════════════════════════════════════════════╣${NC}"
-        echo -e "${YELLOW}║${NC}  Server:  ${BOLD}${LOCAL_IP}:${LISTEN_PORT}${NC}"
-        echo -e "${YELLOW}║${NC}  Key:     ${BOLD}${ENCRYPTION_KEY}${NC}"
-        echo -e "${YELLOW}╚═══════════════════════════════════════════════════════════════╝${NC}"
-        echo ""
-        echo -e "  ${CYAN}Key also saved in: ${INSTALL_DIR}/config.yaml${NC}"
-    else
-        echo -e "  Server:     ${BOLD}${REMOTE_SERVER}${NC}"
-        echo -e "  SOCKS5:     ${BOLD}127.0.0.1:${SOCKS_PORT}${NC}"
-        echo ""
-        echo -e "  ${YELLOW}Test your proxy:${NC}"
-        echo -e "  ${BOLD}  curl --proxy socks5h://127.0.0.1:${SOCKS_PORT} https://httpbin.org/ip${NC}"
-    fi
-
-    echo ""
-    echo -e "  ${CYAN}Management commands:${NC}"
-    echo "    sudo paqctl menu       Interactive menu"
-    echo "    sudo paqctl status     Check status"
-    echo "    sudo paqctl health     Health check"
-    echo "    sudo paqctl logs       View logs"
-    echo "    sudo paqctl update     Update paqet"
-    echo "    sudo paqctl help       All commands"
-    echo ""
-    echo -e "${GREEN}═══════════════════════════════════════════════════════════════${NC}"
-    echo ""
-    echo -e "  ${BOLD}${YELLOW}⚠ IMPORTANT: Save the connection info above before continuing!${NC}"
-    echo ""
-    echo -e "  ${CYAN}Press Y to open the management menu, or any other key to exit...${NC}"
-    read -n 1 -r choice < /dev/tty || true
-    echo ""
-    if [[ "$choice" =~ ^[Yy]$ ]]; then
-        exec /usr/local/bin/paqctl menu
-    else
-        echo -e "  ${GREEN}Run 'sudo paqctl menu' when ready.${NC}"
-        echo ""
-    fi
+    # Steps 3 to 7: questions, downloads, service
+    exec "$INSTALL_DIR/paqctl" _install
 }
 
 # Handle command line arguments
 case "${1:-}" in
+    --update-components)
+        # Called by 'paqctl update'
+        check_root
+        create_management_script || exit 1
+        "$INSTALL_DIR/paqctl" _refresh || log_warn "Some generated files could not be refreshed"
+        ;;
     menu)
         check_root
-        if [ -f "$INSTALL_DIR/settings.conf" ]; then
-            _load_settings
-            show_menu
-        else
-            echo -e "${RED}paqctl is not installed. Run the installer first.${NC}"
+        if [ ! -x "$INSTALL_DIR/paqctl" ]; then
+            log_error "paqctl is not installed. Run the installer first."
             exit 1
         fi
+        exec "$INSTALL_DIR/paqctl" menu
         ;;
     *)
         main "$@"

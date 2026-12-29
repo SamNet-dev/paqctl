@@ -24,6 +24,7 @@ class TunnelClientProtocol(QuicConnectionProtocol):
         self.loop = asyncio.get_event_loop()
         self.tcp_connections = {}
         self.tcp_syn_wait = {}
+        self.ready_buffer = {}
         self.udp_addr_to_stream = {}
         self.udp_stream_to_addr = {}
         self.udp_stream_to_transport = {}
@@ -38,6 +39,10 @@ class TunnelClientProtocol(QuicConnectionProtocol):
             await asyncio.sleep(7)
             if is_quic_established:
                 logger.info(f"Quic Established!")
+                while True:
+                    await asyncio.sleep(15)
+                    self._quic.send_ping(int(self.loop.time()))  # detect a dead server
+                    self.transmit()
             else:
                 logger.info(f"Quic FAILED to connect")
                 self.connection_lost("quic connectivity")
@@ -93,6 +98,13 @@ class TunnelClientProtocol(QuicConnectionProtocol):
             logger.info(f"Error closing stream at client: {e}")
 
         try:
+            # Tell the server to stop too, or it keeps sending data nobody reads
+            self._quic.stop_stream(stream_id, 0)
+            self.transmit()
+        except Exception as e:
+            logger.debug(f"Error stopping stream at client: {e}")
+
+        try:
             if stream_id in self.tcp_connections:
                 try:
                     writer = self.tcp_connections[stream_id][1]
@@ -133,12 +145,16 @@ class TunnelClientProtocol(QuicConnectionProtocol):
                 logger.info(f"idle UDP stream={stream_id} timeout reached")
                 self.close_this_stream(stream_id)
 
+    def send_backlog(self, stream_id):
+        stream = self._quic._streams.get(stream_id)
+        return len(stream.sender._buffer) if stream else 0
+
     async def forward_tcp_to_quic(self, stream_id):
         logger.info(f"Task TCP to QUIC started")
         try:
-            (reader, writer) = self.tcp_syn_wait[stream_id]
-            self.tcp_connections[stream_id] = (reader, writer)
-            del self.tcp_syn_wait[stream_id]
+            if stream_id not in self.tcp_connections:
+                return
+            (reader, writer) = self.tcp_connections[stream_id]
 
             while True:
                 data = await reader.read(4096)
@@ -146,6 +162,8 @@ class TunnelClientProtocol(QuicConnectionProtocol):
                     break
                 self._quic.send_stream_data(stream_id=stream_id, data=data, end_stream=False)
                 self.transmit()
+                while stream_id in self.tcp_connections and self.send_backlog(stream_id) > 1048576:
+                    await asyncio.sleep(0.01)
 
         except Exception as e:
             logger.info(f"Error forwarding TCP to QUIC: {e}")
@@ -221,13 +239,29 @@ class TunnelClientProtocol(QuicConnectionProtocol):
     def quic_event_received(self, event):
         if isinstance(event, StreamDataReceived):
             try:
+                data = event.data
+                if event.stream_id in self.tcp_syn_wait:
+                    # The ready message can arrive split, or joined with the first data
+                    data = self.ready_buffer.pop(event.stream_id, b"") + data
+                    ready = (parameters.quic_auth_code + "i am ready,!###!").encode("utf-8")
+                    if data.startswith(ready):
+                        data = data[len(ready):]
+                        self.tcp_connections[event.stream_id] = self.tcp_syn_wait.pop(event.stream_id)
+                        asyncio.create_task(self.forward_tcp_to_quic(event.stream_id))
+                    elif not event.end_stream:
+                        self.ready_buffer[event.stream_id] = data
+                        return
+
                 if event.end_stream:
                     logger.info(f"Stream={event.stream_id} closed by server.")
+                    if data and event.stream_id in self.tcp_connections:
+                        self.tcp_connections[event.stream_id][1].write(data)
                     self.close_this_stream(event.stream_id)
 
                 elif event.stream_id in self.tcp_connections:
                     writer = self.tcp_connections[event.stream_id][1]
-                    writer.write(event.data)
+                    if data:
+                        writer.write(data)
                     asyncio.create_task(self._safe_writer_drain(writer))
 
                 elif event.stream_id in self.udp_stream_to_addr:
@@ -235,11 +269,8 @@ class TunnelClientProtocol(QuicConnectionProtocol):
                     transport = self.udp_stream_to_transport[event.stream_id]
                     transport.sendto(event.data, addr)
 
-                elif event.stream_id in self.tcp_syn_wait:
-                    if event.data == (parameters.quic_auth_code + "i am ready,!###!").encode("utf-8"):
-                        asyncio.create_task(self.forward_tcp_to_quic(event.stream_id))
                 else:
-                    logger.warning("unknown Data arrived to client")
+                    logger.debug("unknown Data arrived to client")
 
             except Exception as e:
                 logger.info(f"Quic event client error: {e}")
@@ -260,8 +291,8 @@ async def run_client():
     configuration.verify_mode = parameters.quic_verify_cert
     configuration.max_data = parameters.quic_max_data
     configuration.max_stream_data = parameters.quic_max_stream_data
-    configuration.idle_timeout = parameters.quic_idle_timeout
-    configuration.max_datagram_size = parameters.quic_mtu
+    configuration.idle_timeout = min(60, parameters.quic_idle_timeout)
+    configuration.max_datagram_size = max(1200, parameters.quic_mtu)
 
     try:
         logger.warning("Attempting to connect to QUIC server...")
@@ -273,10 +304,16 @@ async def run_client():
 
             async def start_tcp_server(local_port, target_port):
                 logger.warning(f"client listen tcp:{local_port} -> to server tcp:{target_port}")
-                server = await asyncio.start_server(
-                    lambda r, w: asyncio.create_task(handle_tcp_client(r, w, target_port)),
-                    '0.0.0.0', local_port
-                )
+                while True:
+                    try:
+                        server = await asyncio.start_server(
+                            lambda r, w: asyncio.create_task(handle_tcp_client(r, w, target_port)),
+                            '0.0.0.0', local_port
+                        )
+                        break
+                    except (OSError, OverflowError) as e:
+                        logger.error(f"cannot listen on tcp:{local_port}: {e}")
+                        await asyncio.sleep(10)
                 async with server:
                     await server.serve_forever()
                 logger.info("tcp server finished")

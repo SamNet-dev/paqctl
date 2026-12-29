@@ -35,6 +35,7 @@ tcp_options=[
 
 async def async_sniff_realtime(qu1):
     logger.info("sniffer started")
+    loop = asyncio.get_running_loop()
     try:
         def process_packet(packet):
             # Check flags using 'in' to handle different flag orderings (AP vs PA)
@@ -46,7 +47,7 @@ async def async_sniff_realtime(qu1):
                     data1 = bytes(packet[TCP].load)
                 else:
                     return
-                qu1.put_nowait(data1)
+                loop.call_soon_threadsafe(qu1.put_nowait, data1)
 
         async def start_sniffer():
             sniffer = AsyncSniffer(prn=process_packet,
@@ -103,7 +104,10 @@ async def forward_quic_to_vio(protocol):
             data = await protocol.queue.get()
             if data == None:
                 break
-            send_to_violated_TCP(data)
+            try:
+                send_to_violated_TCP(data)
+            except OSError as e:
+                logger.info(f"packet dropped: {e}")
     except Exception as e:
         logger.info(f"Error forwarding QUIC to vio: {e}")
     finally:
@@ -112,6 +116,7 @@ async def forward_quic_to_vio(protocol):
 
 async def start_udp_server(qu1):
     while True:
+        transport = None
         try:
             logger.warning(f"listen quic:{vio_udp_client_port} -> violated tcp:{vio_tcp_server_port}")
             loop = asyncio.get_event_loop()
@@ -134,9 +139,10 @@ async def start_udp_server(qu1):
         except Exception as e:
             logger.info(f"vioclient ERR: {e}")
         finally:
-            transport.close()
-            await asyncio.sleep(0.5)
-            transport.abort()
+            if transport is not None:
+                transport.close()
+                await asyncio.sleep(0.5)
+                transport.abort()
             logger.info("aborting transport ...")
             await asyncio.sleep(1.5)
             logger.info("vio inner finished")
@@ -177,6 +183,13 @@ class UdpProtocol:
             logger.info("UDP transport closed")
 
 
+async def watch_sniffer(sniffer):
+    while sniffer.thread.is_alive():
+        await asyncio.sleep(1)
+    logger.error(f"sniffer stopped: {getattr(sniffer, 'exception', None)}")
+    os._exit(1)  # restarted by the main script
+
+
 async def run_vio_client():
     sniffer = None
     try:
@@ -185,6 +198,7 @@ async def run_vio_client():
 
         await asyncio.gather(
             start_udp_server(qu1),
+            watch_sniffer(sniffer),
             return_exceptions=True
         )
 
@@ -204,4 +218,6 @@ async def run_vio_client():
 
 
 if __name__ == "__main__":
+    if str(conf.iface) == conf.loopback_name:
+        raise SystemExit("no network yet")
     asyncio.run(run_vio_client())

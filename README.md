@@ -7,7 +7,7 @@
 |_|             |_|
 ```
 
-[![Version](https://img.shields.io/badge/version-1.1.0-blue.svg)](https://github.com/SamNet-dev/paqctl/releases)
+[![Version](https://img.shields.io/badge/version-1.1.1-blue.svg)](https://github.com/SamNet-dev/paqctl/releases)
 [![License](https://img.shields.io/badge/license-AGPL--3.0-green.svg)](LICENSE)
 [![Server](https://img.shields.io/badge/server-Linux-lightgrey.svg)](https://github.com/SamNet-dev/paqctl)
 [![Client](https://img.shields.io/badge/client-Windows%20%7C%20macOS%20%7C%20Linux-green.svg)](https://github.com/SamNet-dev/paqctl)
@@ -45,7 +45,7 @@ This tool supports **two different bypass methods**. Choose based on your situat
 | **Best for** | Most situations | Heavy censorship (GFW) |
 | **Your proxy** | `127.0.0.1:1080` | `127.0.0.1:14000` |
 | **Technology** | KCP over raw sockets | Violated TCP + QUIC tunnel |
-| **Server needs** | Just paqet | GFK + Xray |
+| **Server needs** | Just paqet | GFK + Xray, Linux with systemd, Python 3.10+ |
 
 ### Which should I use?
 
@@ -81,8 +81,8 @@ YOUR COMPUTER                YOUR VPS                   INTERNET
 |  Browser     |            |    Paqet     |           |  Google  |
 |      |       |            |    Server    |           |  YouTube |
 |      v       |  ---KCP--> |      |       |  -------> |  etc.    |
-|  Paqet       | (random    |      v       |           |          |
-|  Client      |    UDP)    |    SOCKS5    |           |          |
+|  Paqet       | (raw TCP   |      v       |           |          |
+|  Client      |  packets)  |  Connects    |           |          |
 +--------------+            +--------------+           +----------+
   127.0.0.1:1080              your.vps.ip
 ```
@@ -128,7 +128,7 @@ If your foreign server already has an Xray panel (3x-ui, Marzban, etc.), paqctl 
 |---|---|
 | **No Xray installed** | Installs Xray with SOCKS5 proxy automatically (nothing to configure) |
 | **Xray panel running** | Keeps your panel, adds a SOCKS5 inbound on a free port (e.g. 10443), appends an extra port mapping automatically |
-| **Xray installed but not running** | Installs its own SOCKS5 (same as fresh install) |
+| **Xray installed, but without a config of its own** | Installs its own SOCKS5 (same as fresh install) |
 
 When a panel is detected, paqctl gives you **two connections** automatically:
 - **Panel mapping** (`14000:443`) — for server-to-server panel traffic (vmess/vless)
@@ -233,7 +233,7 @@ Browser (SOCKS5 127.0.0.1:14001) --> GFK client
 ```
 paqctl will add SOCKS5 on the next available port and append it automatically.
 
-> **Note:** The "Firewall: VIO port blocked" status message (shown in green) is **normal and correct**. It means the firewall is properly configured for GFK's raw socket to work.
+> **Note:** "Firewall: Rules active" (green) in the status is **normal and correct**. GFK's raw socket needs these rules.
 
 </details>
 
@@ -241,17 +241,27 @@ paqctl will add SOCKS5 on the next available port and append it automatically.
 
 ## 🚀 What's New in v1.1.0: Simple Setup, Universal Performance Tuning & OS Turbo Mode
 
+> **Changed in v1.1.1:** paqctl now installs and updates to paqet `v1.0.0-alpha.21`. Older paqet versions cannot connect to it, so update the server and all clients together.
+
+**Updating from v1.1.0:** on the server and on every Linux client, run:
+```bash
+curl -fsSL https://raw.githubusercontent.com/SamNet-dev/paqctl/main/paqctl.sh | sudo bash -s -- --update-components
+sudo paqctl restart
+sudo paqctl update
+```
+The first command updates paqctl and the GFK scripts, and the last one updates paqet. On Windows, download the ZIP again, then use menu option `8` (paqet) or `2` (GFK).
+
 paqctl v1.1.0 introduces powerful automated optimizations while making installation simpler than ever:
 
-- **⚡ Simple 2-Option Setup Wizard**: During setup on Linux and Windows, choose between **SOCKS5 Proxy Mode** (default all-in-one browser proxy) or **Direct Port Forwarding Mode** (advanced raw TCP/UDP forwarding without SOCKS overhead) with clear explanations.
-- **🎛️ Universal Performance Profiles**: Match your connection quality with 4 curated KCP profiles:
-  - **Standard / Balanced**: Smart defaults for everyday browsing and general internet uplinks.
-  - **High-Loss / Restricted Uplink**: Optimized for severe censorship, packet loss, or heavy DPI.
-  - **High-Throughput / CDN Tunnel**: Maximized concurrency and window buffers for multi-layer CDN routing or Gigabit fiber.
-  - **Low-Latency / Gaming & VOIP**: Zero-delay packet delivery for real-time applications.
-- **🚀 OS-Level Kernel Turbo Mode**: One-click Linux and Windows optimization (`sudo paqctl turbo` or client menu `o`/`3`). Automatically enables **TCP BBR congestion control**, expands OS socket buffers to **32MB**, optimizes TCP window scaling, and increases file descriptor limits.
-- **🛡️ Self-Healing Watchdog & Auto-Recovery**: Zero-downtime monitoring (`sudo paqctl watchdog` or client menu `w`/`4`). Deploys background timers (systemd on Linux, Task Scheduler on Windows) to continuously check connection health and auto-recover stalled tunnels.
-- **⚡ Smart MTU Auto-Discovery & Auto-Sync Safeguard**: Automatically calculates optimal path MTU with a safe 150-byte KCP header/crypto headroom. When exporting shareable `paqet://` strings, the server's MTU is embedded; during client/bridge import, our intelligent **`Min-MTU Safeguard` (`min(Local_MTU, Server_MTU)`)** prevents local network link overflow, `Message too large` (`EMSGSIZE`) kernel errors, and connection crashes.
+- **⚡ Simple 2-Option Setup Wizard**: During setup on Linux and Windows, choose between **SOCKS5 Proxy Mode** (default all-in-one browser proxy) or **Direct Port Forwarding Mode** (advanced raw TCP/UDP forwarding without SOCKS overhead) with clear explanations. Port forwarding sends both TCP and UDP of the local port to one target behind the server.
+- **🎛️ Universal Performance Profiles**: Match your connection quality with 4 curated KCP profiles. `conn` is the number of parallel connections and is set on the client:
+  - **Standard / Balanced**: Smart defaults for everyday browsing and general internet uplinks (conn 2, MTU 1200, window 1024).
+  - **High-Loss / Restricted Uplink**: For severe censorship, packet loss, or heavy DPI (conn 4, MTU 1200, window 1024).
+  - **High-Throughput / CDN Tunnel**: More connections and larger buffers for multi-layer CDN routing or Gigabit fiber (conn 8, MTU 1350, window 2048, 8 MB buffers). Its larger packets do not fit every network path; if pages do not open, use another profile.
+  - **Low-Latency / Gaming & VOIP**: Faster retransmission for real-time applications (conn 2, MTU 1200, window 512, KCP mode `fast3`).
+- **🚀 OS-Level Kernel Turbo Mode**: On Linux, `sudo paqctl turbo` enables **TCP BBR congestion control**, expands OS socket buffers to **32MB**, optimizes TCP window scaling, and increases file descriptor limits. `sudo paqctl turbo-off` turns it off. On Windows, client menu `14` → `3` switches TCP auto-tuning and ECN on or off.
+- **🛡️ Self-Healing Watchdog & Auto-Recovery**: Checks every minute and restarts paqet or GFK if its process has stopped (`sudo paqctl watchdog enable`, `disable` or `status`; client menu `14` → `4` on Windows). It does not test the tunnel itself; use `sudo paqctl health` for that.
+- **⚡ Smart MTU Auto-Discovery & Auto-Sync Safeguard**: The default MTU is **1200**, which fits most networks. MTU discovery measures the path and keeps 150 bytes free for headers; if ping is blocked it uses 1200. Exported `paqet://` strings carry the server's MTU, and on import the client keeps the lower of the two values (`min(Local_MTU, Server_MTU)`). **The MTU limits only what that side sends.** Downloads depend on the server's MTU, so if a client needs a lower MTU, set it on the **server** too (`sudo paqctl tune`).
 - **🖥️ Windows Desktop Shortcuts & Auto-Reconnect**: Create instant desktop shortcuts and persistent auto-reconnect loops directly from the Windows client menu.
 
 ---
@@ -266,7 +276,9 @@ Run this on your VPS (requires root):
 curl -fsSL https://raw.githubusercontent.com/SamNet-dev/paqctl/main/paqctl.sh | sudo bash
 ```
 
-> The installer automatically downloads the latest paqet release from GitHub.
+> The installer downloads the paqet version that this paqctl release was tested with (v1.0.0-alpha.21).
+>
+> **The server and all clients must run the same paqet version. Update them together.** Different paqet versions cannot connect to each other.
 
 Then open the interactive menu:
 
@@ -280,7 +292,7 @@ After setup, get your connection info:
 sudo paqctl info
 ```
 
-This will show you the **Server IP**, **Port**, and **Key/Auth Code** you need for the client.
+This will show you the **Server IP**, **Port**, **Key/Auth Code** and **paqet version** you need for the client.
 
 ---
 
@@ -322,13 +334,13 @@ First run will install Npcap (required for raw sockets). Follow the installer pr
 
 ### Step 3: Configure & Connect
 
-After installation, the script will ask for your server info:
+In the menu, press `1` (Paqet) or `2` (GFK) to install, then press `3` and enter your server info:
 - **Paqet:** Server address (e.g., `1.2.3.4:8443`) and encryption key
 - **GFK:** Server IP and auth code
 
 Enter the values from your server (shown after server setup or via `paqctl info`).
 
-Once configured, press **Connect** and you're done!
+Then press `4` to start the client, and you're done!
 
 ### Step 4: Use the Proxy
 
@@ -401,7 +413,7 @@ You'll see an interactive menu:
 
 ```
 ===============================================
-  PAQET/GFK CLIENT MANAGER (v1.1.0)
+  PAQET/GFK CLIENT MANAGER (v1.1.1)
 ===============================================
 
   No backend installed yet
@@ -419,7 +431,7 @@ You'll see an interactive menu:
   11. Speed & Bandwidth Test
   12. Export / Import Config String
   13. System Cleanup & Cache Flush
-  14. Performance & KCP Tuning Menu (v1.1.0)
+  14. Performance & KCP Tuning Menu (v1.1.1)
   15. Desktop Shortcut & Auto-Reconnect Setup
   0. Exit
 
@@ -470,6 +482,7 @@ Encryption key (16+ chars): <your key from server>
 ```
 Server IP (e.g., 1.2.3.4): <your server IP>
 Auth code (from server setup): <your auth code from server>
+Port mappings, same as on the server [14000:443]: <"Mappings" from paqctl info on the server>
 ```
 
 ---
@@ -556,7 +569,8 @@ You must run PowerShell as Administrator. Right-click PowerShell and select "Run
 
 1. Make sure your server is running (`paqctl status` on server)
 2. Check if your VPS firewall allows the port (8443 for Paqet, 45000 for GFK)
-3. Try the other method (if Paqet fails, try GFK)
+3. Make sure the server and the client run the same paqet version
+4. Try the other method (if Paqet fails, try GFK)
 </details>
 
 <details>
@@ -605,16 +619,16 @@ macOS requires manual setup since there's no automated script yet.
 # Create directory
 mkdir -p ~/paqet && cd ~/paqet
 
-# Download latest release (Intel Mac)
-curl -LO https://github.com/hanselime/paqet/releases/download/v1.0.0-alpha.20/paqet-darwin-amd64-v1.0.0-alpha.20.tar.gz
-tar -xzf paqet-darwin-amd64-v1.0.0-alpha.20.tar.gz
+# Use the same version as your server (Intel Mac)
+curl -LO https://github.com/hanselime/paqet/releases/download/v1.0.0-alpha.21/paqet-darwin-amd64-v1.0.0-alpha.21.tar.gz
+tar -xzf paqet-darwin-amd64-v1.0.0-alpha.21.tar.gz
 
 # For Apple Silicon (M1/M2/M3):
-# curl -LO https://github.com/hanselime/paqet/releases/download/v1.0.0-alpha.20/paqet-darwin-arm64-v1.0.0-alpha.20.tar.gz
-# tar -xzf paqet-darwin-arm64-v1.0.0-alpha.20.tar.gz
+# curl -LO https://github.com/hanselime/paqet/releases/download/v1.0.0-alpha.21/paqet-darwin-arm64-v1.0.0-alpha.21.tar.gz
+# tar -xzf paqet-darwin-arm64-v1.0.0-alpha.21.tar.gz
 
 # Make executable
-chmod +x paqet_darwin_amd64
+chmod +x paqet_darwin_*
 ```
 
 #### Step 3: Create Config File
@@ -643,15 +657,14 @@ transport:
   kcp:
     mode: "fast"
     key: "YOUR_SECRET_KEY"
+    mtu: 1200
 EOF
 ```
 
 Replace the placeholders:
 - `YOUR_LOCAL_IP`: Run `ifconfig en0 | grep inet` to find your IP
-- `YOUR_ROUTER_MAC`: Run `arp -n | grep gateway` or check your router
+- `YOUR_ROUTER_MAC`: Run `arp -n $(route -n get default | awk '/gateway/{print $2}')`. Write every part with two digits (`0:1c:42:...` becomes `00:1c:42:...`)
 - `YOUR_SERVER_IP` and `YOUR_SECRET_KEY`: Get from your server admin
-
-> **Tip:** Use `paqctl` for automatic configuration - it detects these values for you.
 
 #### Step 4: Run Paqet
 
@@ -689,7 +702,8 @@ cd paqctl/gfk/client
 #### Step 3: Install Python Dependencies
 
 ```bash
-pip3 install scapy aioquic
+python3.11 -m venv ~/gfk-venv
+~/gfk-venv/bin/pip install scapy aioquic
 ```
 
 #### Step 4: Create parameters.py
@@ -697,11 +711,9 @@ pip3 install scapy aioquic
 ```bash
 cat > parameters.py << 'EOF'
 # GFW-knocker client configuration
-from scapy.all import conf
 
 # Server settings
 vps_ip = "YOUR_SERVER_IP"
-xray_server_ip = "127.0.0.1"
 
 # Port mappings (local_port: remote_port)
 tcp_port_mapping = {14000: 443}
@@ -722,15 +734,13 @@ quic_local_ip = "127.0.0.1"
 quic_verify_cert = False
 quic_idle_timeout = 86400
 udp_timeout = 300
-quic_mtu = 1420
+quic_mtu = 1200
 quic_max_data = 1073741824
 quic_max_stream_data = 1073741824
 quic_auth_code = "YOUR_AUTH_CODE"
-quic_certificate = "cert.pem"
-quic_private_key = "key.pem"
 
-# SOCKS proxy
-socks_port = 14000
+# TCP flags (must match the server)
+tcp_flags = "AP"
 EOF
 ```
 
@@ -740,7 +750,7 @@ Replace `YOUR_SERVER_IP` and `YOUR_AUTH_CODE` with your actual values.
 
 ```bash
 # Requires sudo for raw socket access
-sudo python3 mainclient.py
+sudo ~/gfk-venv/bin/python mainclient.py
 ```
 
 Your SOCKS5 proxy is now at `127.0.0.1:14000`
@@ -804,8 +814,8 @@ Then run GFK from within the venv.
 ```bash
 # Download paqet
 mkdir -p ~/paqet && cd ~/paqet
-curl -LO https://github.com/hanselime/paqet/releases/download/v1.0.0-alpha.20/paqet-linux-amd64-v1.0.0-alpha.20.tar.gz
-tar -xzf paqet-linux-amd64-v1.0.0-alpha.20.tar.gz
+curl -LO https://github.com/hanselime/paqet/releases/download/v1.0.0-alpha.21/paqet-linux-amd64-v1.0.0-alpha.21.tar.gz
+tar -xzf paqet-linux-amd64-v1.0.0-alpha.21.tar.gz
 chmod +x paqet_linux_amd64
 
 # Create config
@@ -822,7 +832,7 @@ network:
   interface: "eth0"  # Your network interface (ip link show)
   ipv4:
     addr: "YOUR_LOCAL_IP:0"  # Your local IP, e.g., 192.168.1.100:0
-    router_mac: "YOUR_ROUTER_MAC"  # Gateway MAC (ip neigh | grep default)
+    router_mac: "YOUR_ROUTER_MAC"  # Gateway MAC: ip neigh show $(ip route show default | awk '{print $3; exit}')
 
 server:
   addr: "YOUR_SERVER_IP:8443"
@@ -832,6 +842,7 @@ transport:
   kcp:
     mode: "fast"
     key: "YOUR_SECRET_KEY"
+    mtu: 1200
 EOF
 
 # Run (requires root for raw sockets)
@@ -843,11 +854,12 @@ sudo ./paqet_linux_amd64 run -c config.yaml
 ### Option B: GFK
 
 ```bash
-# Install dependencies
-sudo apt install python3 python3-pip  # Debian/Ubuntu
+# Install dependencies (Python 3.10 or newer is required)
+sudo apt install python3 python3-venv  # Debian/Ubuntu
 # or: sudo dnf install python3 python3-pip  # Fedora
 
-pip3 install scapy aioquic
+python3 -m venv ~/gfk-venv
+~/gfk-venv/bin/pip install scapy aioquic
 
 # Clone and configure
 git clone https://github.com/SamNet-dev/paqctl.git
@@ -855,7 +867,7 @@ cd paqctl/gfk/client
 
 # Create parameters.py (same as macOS section above)
 # Then run:
-sudo python3 mainclient.py
+sudo ~/gfk-venv/bin/python mainclient.py
 ```
 
 ### Configure Browser
@@ -879,7 +891,7 @@ export ALL_PROXY=socks5://127.0.0.1:1080
 
 Can't download from GitHub? (e.g., behind DPI/firewall in Iran, China, etc.)
 
-No problem! Paqet is just **one small file** (~8MB). Download it somewhere else and copy it over.
+No problem! Paqet is just **one small file** (~10MB). Download it somewhere else and copy it over.
 
 ---
 
@@ -890,11 +902,12 @@ On your **server** (VPS), run:
 sudo paqctl info
 ```
 
-Write down these 3 things:
+Write down these 4 things:
 ```
 Server IP:    _______________  (e.g., 185.1.2.3)
 Port:         _______________  (e.g., 8443)
-Key:          _______________  (e.g., mySecretKey123)
+Key:          _______________  (e.g., mySecretKey12345)
+Paqet version: ______________  (e.g., v1.0.0-alpha.21)
 ```
 
 ---
@@ -905,18 +918,18 @@ Do this on a machine that CAN access GitHub (your VPS, a friend's computer, VPN,
 
 **Go to:** https://github.com/hanselime/paqet/releases
 
-> **Note:** Check for the latest version. Examples below use v1.0.0-alpha.20 - use newer if available.
+> **Important:** Download the same version that your server runs (`sudo paqctl version` on the server). Different versions cannot connect to each other. Examples below use v1.0.0-alpha.21.
 
 **Click to download the right file for your CLIENT machine:**
 
 | Your Client OS | Download this file |
 |----------------|-------------------|
-| Windows | `paqet-windows-amd64-v1.0.0-alpha.20.zip` |
-| Linux (most computers) | `paqet-linux-amd64-v1.0.0-alpha.20.tar.gz` |
-| Linux (Raspberry Pi 3/4/5, ARM 64-bit) | `paqet-linux-arm64-v1.0.0-alpha.20.tar.gz` |
-| Linux (Raspberry Pi 2, ARM 32-bit) | `paqet-linux-arm32-v1.0.0-alpha.20.tar.gz` |
-| macOS (Intel) | `paqet-darwin-amd64-v1.0.0-alpha.20.tar.gz` |
-| macOS (M1/M2/M3) | `paqet-darwin-arm64-v1.0.0-alpha.20.tar.gz` |
+| Windows | `paqet-windows-amd64-v1.0.0-alpha.21.zip` |
+| Linux (most computers) | `paqet-linux-amd64-v1.0.0-alpha.21.tar.gz` |
+| Linux (Raspberry Pi 3/4/5, ARM 64-bit) | `paqet-linux-arm64-v1.0.0-alpha.21.tar.gz` |
+| Linux (Raspberry Pi 2, ARM 32-bit) | `paqet-linux-arm32-v1.0.0-alpha.21.tar.gz` |
+| macOS (Intel) | `paqet-darwin-amd64-v1.0.0-alpha.21.tar.gz` |
+| macOS (M1/M2/M3) | `paqet-darwin-arm64-v1.0.0-alpha.21.tar.gz` |
 
 ---
 
@@ -924,14 +937,14 @@ Do this on a machine that CAN access GitHub (your VPS, a friend's computer, VPN,
 
 **On Linux/macOS:**
 ```bash
-tar -xzf paqet-linux-amd64-v1.0.0-alpha.20.tar.gz
+tar -xzf paqet-linux-amd64-v1.0.0-alpha.21.tar.gz
 mv paqet_linux_amd64 paqet
 chmod +x paqet
 ```
 
 **On Windows:**
 - Right-click the ZIP file → "Extract All"
-- You'll get `paqet.exe`
+- You'll get `paqet_windows_amd64.exe`. Rename it to `paqet.exe`
 
 ---
 
@@ -964,8 +977,8 @@ On your **client machine**, create a file called `config.yaml` in the same folde
 
 | OS | Find Local IP | Find Router MAC |
 |----|---------------|-----------------|
-| Linux | `ip addr` or `hostname -I` | `ip neigh \| grep default` |
-| macOS | `ifconfig en0 \| grep inet` | `arp -a \| grep gateway` |
+| Linux | `ip addr` or `hostname -I` | `ip neigh show $(ip route show default \| awk '{print $3; exit}')` |
+| macOS | `ifconfig en0 \| grep inet` | `arp -n $(route -n get default \| awk '/gateway/{print $2}')` |
 | Windows | `ipconfig` | `arp -a` (look for your gateway IP) |
 
 **Copy this and fill in your values:**
@@ -993,9 +1006,15 @@ transport:
   kcp:
     mode: "fast"
     key: "YOUR_SECRET_KEY"
+    mtu: 1200
 ```
 
-> **Windows note:** Leave `interface: ""` empty - paqet will auto-detect. Or find your interface name in Network Connections.
+> **Windows note:** Install [Npcap](https://npcap.com) first. paqet does not detect the interface by itself: set `interface` to your adapter name and add a `guid` line under it. In PowerShell, `Get-NetAdapter | Select-Object Name, InterfaceGuid` shows both values.
+> ```yaml
+> network:
+>   interface: "Ethernet"
+>   guid: '\Device\NPF_{YOUR-INTERFACE-GUID}'
+> ```
 
 **Example with real values:**
 ```yaml
@@ -1020,7 +1039,8 @@ transport:
   protocol: "kcp"
   kcp:
     mode: "fast"
-    key: "mySecretKey123"
+    key: "mySecretKey12345"
+    mtu: 1200
 ```
 
 ---
@@ -1043,10 +1063,12 @@ paqet.exe run -c config.yaml
 
 You should see:
 ```
-[INFO] Starting paqet client...
-[INFO] Connecting to server...
-[INFO] SOCKS5 proxy listening on 127.0.0.1:1080
+[INFO] Starting client...
+[INFO] client IPv4:192.168.1.100 IPv6:<nil> -> 185.1.2.3:8443 (1 connections)
+[INFO] SOCKS5 server listening on 127.0.0.1:1080
 ```
+
+These lines appear even if the server does not answer, so do the test in Step 8.
 
 ---
 
@@ -1077,6 +1099,7 @@ You should see:
 **"Connection refused" or timeout:**
 - Check server is running: `sudo paqctl status` on VPS
 - Check IP/port/key are correct in config.yaml
+- Check the server runs the same paqet version: `sudo paqctl version` on VPS
 - Check firewall allows the port on VPS
 
 **"Permission denied":**
@@ -1089,7 +1112,7 @@ You should see:
 ### Notes
 
 - You don't need `paqctl` script for basic usage - paqet runs standalone
-- Server and client versions should match
+- The server and all clients must run the same paqet version. Update them together
 - For GFK, the process is more complex (needs Python) - use paqet if possible
 
 </details>
@@ -1110,21 +1133,25 @@ sudo paqctl start       # Start the service
 sudo paqctl stop        # Stop the service
 sudo paqctl restart     # Restart the service
 sudo paqctl info        # Show connection info for clients
-sudo paqctl logs        # View recent logs
+sudo paqctl logs        # View logs
+sudo paqctl version     # Show paqctl and paqet versions
+sudo paqctl update      # Install the tested paqet version (update server and all clients together)
 
 # Diagnostics & Monitoring
-sudo paqctl monitor     # Active Client Monitor (live connection count & unique IPs)
+sudo paqctl health      # Health check (on a SOCKS5 client it also loads a page through the tunnel)
+sudo paqctl monitor     # Recent paqet client addresses, taken from the log (not available for GFK)
 sudo paqctl speedtest   # Speed & Bandwidth test (Ookla / speedtest-cli / Cloudflare)
 sudo paqctl routing     # DNS Leak & Proxy Routing check
 
 # Security & Access Control
-sudo paqctl ban <ip>    # Ban an IP address (DROP traffic via firewalld/iptables)
+sudo paqctl ban <ip>    # Block an IP in the firewall (does not stop paqet/GFK tunnel clients, use rotate-key for that)
 sudo paqctl unban <ip>  # Unban an IP address
-sudo paqctl rotate-key  # One-Click Encryption Key / Auth Code Rotation
+sudo paqctl rotate-key  # New encryption key / auth code (every client needs the new one to connect again)
 
 # Performance & Tuning (v1.1.0)
-sudo paqctl turbo       # Toggle OS-Level Kernel Turbo Mode (BBR, Buffer Scaling)
-sudo paqctl watchdog    # Toggle Self-Healing Watchdog & Auto-Recovery (Zero Downtime)
+sudo paqctl turbo       # Turn on Kernel Turbo Mode (BBR, Buffer Scaling)
+sudo paqctl turbo-off   # Turn off Kernel Turbo Mode
+sudo paqctl watchdog enable   # Restart paqet/GFK if its process stops (also: disable, status)
 sudo paqctl tune        # Performance & KCP Profile Tuning Menu (Standard, High-Loss, CDN, Gaming)
 
 # Maintenance & QoL
@@ -1139,8 +1166,8 @@ sudo paqctl import      # Import config string and start service
 
 - **Change default keys/auth codes** - Never use example values in production
 - **Keep your VPS IP private** - Don't share it publicly
-- **Use strong encryption keys** - At least 16 characters for Paqet
-- **Keep software updated** - Run `sudo paqctl update` periodically
+- **Use strong encryption keys** - At least 16 characters for Paqet. Allowed: letters, digits and `. _ ~ + / = @ : , # % ^ * -`
+- **Keep software updated** - Run `sudo paqctl update` periodically, on the server and all clients at the same time
 
 ---
 
@@ -1191,6 +1218,19 @@ This tool is for legitimate privacy and access needs. Laws vary by country. Use 
 2. Make sure your VPS has enough resources
 3. Check if the port is blocked by your ISP
 4. Try switching between Paqet and GFK
+</details>
+
+<details>
+<summary><strong><code>curl: (35) ... unexpected eof while reading</code>, or traffic reaches the server but nothing opens</strong></summary>
+
+The client accepts the connection, but the tunnel or the server closes it. Check these in order:
+
+1. **Same paqet version on both ends.** Run `sudo paqctl version` on the server and on the client. If they differ, run `sudo paqctl update` on both. If you still have v1.1.0, first follow "Updating from v1.1.0" above. On Windows, menu option `8` shows and updates the version. A server log line like `accepted TCP stream 9: ... -> :2824` (no host name) or `failed to read protocol message` means the versions differ.
+2. **Same key.** Run `sudo grep key: /opt/paqctl/config.yaml` on both ends and compare. With a wrong key, `tcpdump` on the server shows packets, but the server log shows no `accepted TCP stream` line for them.
+3. **MTU 1200 on the SERVER.** Run `sudo grep mtu: /opt/paqctl/config.yaml` on the server. If it is higher than 1200, run `sudo paqctl tune`, choose `1` and then the Standard profile. Changing only the client does not fix downloads. Typical sign: small HTTP pages open, HTTPS fails after 8-16 seconds.
+4. **DNS and outbound access on the server.** Run `curl -I https://www.google.com` on the server itself. If it fails, fix the server's DNS or outbound firewall. The server log then shows `failed to establish TCP connection to ...`.
+
+Run `sudo paqctl logs` on the server while you test, and `sudo paqctl health` on the client after each change.
 </details>
 
 ---
@@ -1264,7 +1304,7 @@ If you find this project useful and want to support its development, you can don
 | **مناسب برای** | اکثر شرایط | سانسور سنگین (GFW) |
 | **پروکسی شما** | `127.0.0.1:1080` | `127.0.0.1:14000` |
 | **تکنولوژی** | KCP روی raw socket | TCP نقض‌شده + تونل QUIC |
-| **نیاز سرور** | فقط paqet | GFK + Xray |
+| **نیاز سرور** | فقط paqet | GFK + Xray، لینوکس با systemd و Python 3.10+ |
 
 ### کدام را استفاده کنم؟
 
@@ -1280,7 +1320,7 @@ If you find this project useful and want to support its development, you can don
 ### Paqet (ساده)
 
 ```
-[Browser] --> [Paqet Client] --KCP/Raw TCP--> [Paqet Server] --SOCKS5--> [Internet]
+[Browser] --> [Paqet Client] --KCP/Raw TCP--> [Paqet Server] --> [Internet]
                  127.0.0.1:1080              your.vps.ip
 ```
 
@@ -1317,7 +1357,7 @@ If you find this project useful and want to support its development, you can don
 |---|---|
 | **Xray نصب نیست** | Xray با پروکسی SOCKS5 به صورت خودکار نصب می‌شود (نیازی به تنظیم نیست) |
 | **پنل Xray در حال اجراست** | پنل را نگه می‌دارد، یک اینباند SOCKS5 روی پورت آزاد اضافه می‌کند (مثلاً 10443)، و یک مپینگ اضافی اضافه می‌شود |
-| **Xray نصب شده ولی اجرا نمی‌شود** | SOCKS5 خودش را نصب می‌کند (مثل نصب جدید) |
+| **Xray نصب شده ولی کانفیگ ندارد** | SOCKS5 خودش را نصب می‌کند (مثل نصب جدید) |
 
 وقتی پنل تشخیص داده می‌شود، paqctl **دو اتصال** به صورت خودکار می‌دهد:
 - **مپینگ پنل** (`14000:443`) — برای ترافیک سرور به سرور (vmess/vless)
@@ -1422,7 +1462,7 @@ curl -fsSL https://raw.githubusercontent.com/SamNet-dev/paqctl/main/paqctl.sh | 
 ```
 paqctl به صورت خودکار SOCKS5 را روی پورت آزاد بعدی اضافه و مپ می‌کند.
 
-> **توجه:** پیام وضعیت "Firewall: VIO port blocked" (که با رنگ سبز نمایش داده می‌شود) **عادی و صحیح** است. این به معنای آن است که فایروال به درستی برای کار raw socket در GFK تنظیم شده است.
+> **توجه:** پیام سبز "Firewall: Rules active" در وضعیت **عادی و صحیح** است. raw socket در GFK به این قوانین نیاز دارد.
 
 </details>
 
@@ -1430,17 +1470,27 @@ paqctl به صورت خودکار SOCKS5 را روی پورت آزاد بعدی 
 
 ## 🚀 امکانات جدید نسخه v1.1.0: راه‌اندازی آسان، بهینه‌سازی هوشمند و حالت توربو
 
+> **تغییر در نسخه v1.1.1:** paqctl حالا نسخه `v1.0.0-alpha.21` از paqet را نصب و آپدیت می‌کند. نسخه‌های قدیمی‌تر paqet به آن وصل نمی‌شوند، پس سرور و همه کلاینت‌ها را با هم آپدیت کنید.
+
+**آپدیت از v1.1.0:** روی سرور و همه کلاینت‌های لینوکس اجرا کنید:
+```bash
+curl -fsSL https://raw.githubusercontent.com/SamNet-dev/paqctl/main/paqctl.sh | sudo bash -s -- --update-components
+sudo paqctl restart
+sudo paqctl update
+```
+دستور اول paqctl و اسکریپت‌های GFK را آپدیت می‌کند و دستور آخر خود paqet را. در ویندوز فایل ZIP را دوباره دانلود کنید، بعد گزینه `8` (paqet) یا `2` (GFK) را بزنید.
+
 در نسخه v1.1.0، نصب و پیکربندی paqctl ساده‌تر از همیشه شده و ابزارهای قدرتمندی برای بهینه‌سازی سرعت و پایداری اضافه شده است:
 
-- **⚡ نصب ساده با ۲ گزینه کاربردی**: در هنگام راه‌اندازی روی لینوکس و ویندوز، می‌توانید بین **حالت SOCKS5 Proxy** (پروکسی پیش‌فرض و همه‌کاره برای مرورگر و تلگرام) یا **حالت Direct Port Forwarding** (فوروارد مستقیم ترافیک TCP/UDP بدون سربار SOCKS برای پنل‌ها و تانل‌ها) انتخاب کنید.
-- **🎛️ پروفایل‌های بهینه‌سازی عملکرد (Performance Profiles)**: بر اساس کیفیت شبکه و نوع اینترنت خود، از ۴ پروفایل آماده استفاده کنید:
-  - **استاندارد / متعادل (Standard)**: تنظیمات هوشمند برای استفاده روزمره و وب‌گردی.
-  - **ضد پکت‌لاس و محدودیت شدید (High-Loss)**: بهینه‌شده برای شبکه‌های با محدودیت بالا، فیلترینگ شدید و اختلال.
-  - **پهنای باند بالا / تانل CDN (High-Throughput)**: افزایش کانکشن‌های همزمان و بافرها برای تانل‌های CDN و فیبر نوری.
-  - **پینگ پایین / گیمینگ و تماس (Gaming & VOIP)**: ارسال بدون تاخیر بسته‌ها برای بازی‌های آنلاین و مکالمات صوتی.
-- **🚀 حالت توربو سیستم‌عامل (OS Turbo Mode)**: بهینه‌سازی یک-کلیک هسته لینوکس و ویندوز (`sudo paqctl turbo` یا گزینه `o` در منو). فعال‌سازی الگوریتم **TCP BBR**، افزایش بافر سوکت‌ها تا **۳۲ مگابایت** و بهینه‌سازی پارامترهای شبکه.
-- **🛡️ واچ‌داگ خودکار و ریکاوری بدون قطعی (Watchdog)**: پایش دائمی سلامت اتصال (`sudo paqctl watchdog` یا گزینه `w` در منو). با ایجاد سرویس بک‌گراند (systemd در لینوکس و Task Scheduler در ویندوز)، وضعیت تانل را هر ۱ دقیقه بررسی کرده و در صورت بروز اختلال، اتصال را به صورت خودکار بازیابی می‌کند.
-- **⚡ تشخیص هوشمند و همگام‌سازی خودکار MTU (Auto-Sync Min-MTU)**: محاسبه خودکار اندازه بسته با حاشیه امنیت ۱۵۰ بایت و گنجاندن عدد MTU سرور داخل لینک‌های اشتراک‌گذاری `paqet://`. هنگام ایمپورت در سمت کلاینت یا سرور داخلی، مکانیزم هوشمند **`min(Local_MTU, Server_MTU)`** مانع از هرگونه اورفلو، ارور `Message too large` در سطح کرنل و کرش اتصال می‌شود.
+- **⚡ نصب ساده با ۲ گزینه کاربردی**: در هنگام راه‌اندازی روی لینوکس و ویندوز، می‌توانید بین **حالت SOCKS5 Proxy** (پروکسی پیش‌فرض و همه‌کاره برای مرورگر و تلگرام) یا **حالت Direct Port Forwarding** (فوروارد مستقیم ترافیک TCP/UDP بدون سربار SOCKS برای پنل‌ها و تانل‌ها) انتخاب کنید. در پورت فوروارد، هم TCP و هم UDP پورت محلی به یک مقصد پشت سرور فرستاده می‌شود.
+- **🎛️ پروفایل‌های بهینه‌سازی عملکرد (Performance Profiles)**: بر اساس کیفیت شبکه و نوع اینترنت خود، از ۴ پروفایل آماده استفاده کنید. `conn` تعداد اتصال‌های موازی است و در کلاینت تنظیم می‌شود:
+  - **استاندارد / متعادل (Standard)**: تنظیمات هوشمند برای استفاده روزمره و وب‌گردی (conn 2، MTU 1200، window 1024).
+  - **ضد پکت‌لاس و محدودیت شدید (High-Loss)**: برای شبکه‌های با محدودیت بالا، فیلترینگ شدید و اختلال (conn 4، MTU 1200، window 1024).
+  - **پهنای باند بالا / تانل CDN (High-Throughput)**: کانکشن‌های همزمان بیشتر و بافر بزرگ‌تر برای تانل‌های CDN و فیبر نوری (conn 8، MTU 1350، window 2048، بافر ۸ مگابایت). بسته‌های بزرگ‌تر آن از هر مسیری عبور نمی‌کنند؛ اگر سایت‌ها باز نشدند، پروفایل دیگری انتخاب کنید.
+  - **پینگ پایین / گیمینگ و تماس (Gaming & VOIP)**: ارسال مجدد سریع‌تر بسته‌ها برای بازی‌های آنلاین و مکالمات صوتی (conn 2، MTU 1200، window 512، حالت `fast3` در KCP).
+- **🚀 حالت توربو سیستم‌عامل (OS Turbo Mode)**: در لینوکس، `sudo paqctl turbo` الگوریتم **TCP BBR** را فعال می‌کند، بافر سوکت‌ها را تا **۳۲ مگابایت** بالا می‌برد و پارامترهای شبکه را بهینه می‌کند. `sudo paqctl turbo-off` آن را خاموش می‌کند. در ویندوز، منوی کلاینت `14` و بعد `3` تنظیمات TCP auto-tuning و ECN را روشن یا خاموش می‌کند.
+- **🛡️ واچ‌داگ خودکار (Watchdog)**: هر ۱ دقیقه بررسی می‌کند و اگر پردازش paqet یا GFK متوقف شده باشد، آن را دوباره اجرا می‌کند (`sudo paqctl watchdog enable` یا `disable` یا `status`؛ در ویندوز منوی کلاینت `14` و بعد `4`). خود تانل را تست نمی‌کند؛ برای آن از `sudo paqctl health` استفاده کنید.
+- **⚡ تشخیص هوشمند و همگام‌سازی خودکار MTU (Auto-Sync Min-MTU)**: مقدار پیش‌فرض MTU برابر **1200** است که برای بیشتر شبکه‌ها مناسب است. تشخیص MTU مسیر را اندازه می‌گیرد و ۱۵۰ بایت برای هدرها خالی می‌گذارد؛ اگر ping مسدود باشد از 1200 استفاده می‌کند. لینک‌های `paqet://` مقدار MTU سرور را همراه دارند و هنگام ایمپورت، کلاینت مقدار کمتر را نگه می‌دارد (`min(Local_MTU, Server_MTU)`). **MTU فقط اندازه بسته‌هایی را محدود می‌کند که همان طرف می‌فرستد.** دانلود به MTU سرور بستگی دارد، پس اگر کلاینت به MTU کمتری نیاز دارد، آن را روی **سرور** هم تنظیم کنید (`sudo paqctl tune`).
 - **🖥️ ساخت شورت‌کات دسکتاپ و اتصال خودکار در ویندوز**: ایجاد شورت‌کات دسکتاپ و فعال‌سازی قابلیت اتصال خودکار از طریق منوی کلاینت ویندوز.
 
 ---
@@ -1455,6 +1505,10 @@ paqctl به صورت خودکار SOCKS5 را روی پورت آزاد بعدی 
 curl -fsSL https://raw.githubusercontent.com/SamNet-dev/paqctl/main/paqctl.sh | sudo bash
 ```
 
+> نصب‌کننده همان نسخه paqet را دانلود می‌کند که این نسخه paqctl با آن تست شده است (v1.0.0-alpha.21).
+>
+> **سرور و همه کلاینت‌ها باید یک نسخه یکسان از paqet داشته باشند. آن‌ها را با هم آپدیت کنید.** نسخه‌های مختلف paqet به هم وصل نمی‌شوند.
+
 سپس منوی تعاملی را باز کنید:
 
 ```bash
@@ -1467,7 +1521,7 @@ sudo paqctl menu
 sudo paqctl info
 ```
 
-این دستور **آی‌پی سرور**، **پورت** و **کلید/کد احراز هویت** را نشان می‌دهد.
+این دستور **آی‌پی سرور**، **پورت**، **کلید/کد احراز هویت** و **نسخه paqet** را نشان می‌دهد.
 
 ---
 
@@ -1509,13 +1563,13 @@ sudo paqctl info
 
 ### مرحله ۳: پیکربندی و اتصال
 
-بعد از نصب، اسکریپت اطلاعات سرور را می‌خواهد:
+در منو برای نصب `1` (Paqet) یا `2` (GFK) را بزنید، بعد `3` را بزنید و اطلاعات سرور را وارد کنید:
 - **Paqet:** آدرس سرور (مثلاً `1.2.3.4:8443`) و کلید رمزنگاری
 - **GFK:** آی‌پی سرور و کد احراز هویت
 
 مقادیر را از سرور وارد کنید (بعد از نصب سرور نشان داده می‌شود یا با `paqctl info`).
 
-وقتی تنظیم شد، **Connect** را بزنید و تمام!
+بعد `4` را بزنید تا کلاینت اجرا شود، و تمام!
 
 ### مرحله ۴: استفاده از پروکسی
 
@@ -1581,7 +1635,7 @@ cd paqctl\windows
 
 ```
 ===============================================
-  PAQET/GFK CLIENT MANAGER (v1.1.0)
+  PAQET/GFK CLIENT MANAGER (v1.1.1)
 ===============================================
 
   1. Install paqet        (ساده، SOCKS5 همه‌کاره)
@@ -1597,7 +1651,7 @@ cd paqctl\windows
   11. Speed & Bandwidth Test
   12. Export / Import Config String
   13. System Cleanup & Cache Flush
-  14. Performance & KCP Tuning Menu (v1.1.0)
+  14. Performance & KCP Tuning Menu (v1.1.1)
   15. Desktop Shortcut & Auto-Reconnect Setup
   0. Exit
 
@@ -1646,6 +1700,7 @@ Encryption key: <کلید از سرور>
 ```
 Server IP: <آی‌پی سرور>
 Auth code: <کد احراز هویت از سرور>
+Port mappings: <مقدار Mappings در خروجی paqctl info روی سرور>
 ```
 
 ---
@@ -1729,7 +1784,8 @@ Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
 
 1. مطمئن شوید سرور در حال اجرا است
 2. بررسی کنید که فایروال VPS پورت را اجازه می‌دهد
-3. روش دیگر را امتحان کنید
+3. مطمئن شوید سرور و کلاینت یک نسخه یکسان از paqet دارند
+4. روش دیگر را امتحان کنید
 </details>
 
 <details>
@@ -1775,15 +1831,16 @@ macOS نیاز به راه‌اندازی دستی دارد.
 ```bash
 mkdir -p ~/paqet && cd ~/paqet
 
+# همان نسخه‌ای که روی سرور است
 # برای Intel Mac:
-curl -LO https://github.com/hanselime/paqet/releases/download/v1.0.0-alpha.20/paqet-darwin-amd64-v1.0.0-alpha.20.tar.gz
-tar -xzf paqet-darwin-amd64-v1.0.0-alpha.20.tar.gz
+curl -LO https://github.com/hanselime/paqet/releases/download/v1.0.0-alpha.21/paqet-darwin-amd64-v1.0.0-alpha.21.tar.gz
+tar -xzf paqet-darwin-amd64-v1.0.0-alpha.21.tar.gz
 
 # برای Apple Silicon (M1/M2/M3):
-# curl -LO https://github.com/hanselime/paqet/releases/download/v1.0.0-alpha.20/paqet-darwin-arm64-v1.0.0-alpha.20.tar.gz
-# tar -xzf paqet-darwin-arm64-v1.0.0-alpha.20.tar.gz
+# curl -LO https://github.com/hanselime/paqet/releases/download/v1.0.0-alpha.21/paqet-darwin-arm64-v1.0.0-alpha.21.tar.gz
+# tar -xzf paqet-darwin-arm64-v1.0.0-alpha.21.tar.gz
 
-chmod +x paqet_darwin_amd64
+chmod +x paqet_darwin_*
 ```
 
 #### مرحله ۳: ایجاد فایل پیکربندی
@@ -1802,7 +1859,7 @@ network:
   interface: "en0"  # اینترفیس شبکه (ifconfig برای پیدا کردن)
   ipv4:
     addr: "YOUR_LOCAL_IP:0"  # IP محلی شما، مثلا 192.168.1.100:0
-    router_mac: "YOUR_ROUTER_MAC"  # MAC روتر (arp -a | grep gateway)
+    router_mac: "YOUR_ROUTER_MAC"  # MAC روتر، دستور آن پایین آمده است
 
 server:
   addr: "YOUR_SERVER_IP:8443"
@@ -1812,15 +1869,14 @@ transport:
   kcp:
     mode: "fast"
     key: "YOUR_SECRET_KEY"
+    mtu: 1200
 EOF
 ```
 
 مقادیر زیر را جایگزین کنید:
 - `YOUR_LOCAL_IP`: با `ifconfig en0 | grep inet` پیدا کنید
-- `YOUR_ROUTER_MAC`: با `arp -a | grep gateway` پیدا کنید
+- `YOUR_ROUTER_MAC`: با `arp -n $(route -n get default | awk '/gateway/{print $2}')` پیدا کنید. هر بخش را دو رقمی بنویسید (`0:1c:42:...` می‌شود `00:1c:42:...`)
 - `YOUR_SERVER_IP` و `YOUR_SECRET_KEY`: از ادمین سرور بگیرید
-
-> **نکته:** از `paqctl` برای تنظیم خودکار استفاده کنید - مقادیر شبکه را خودش تشخیص می‌دهد.
 
 #### مرحله ۴: اجرای Paqet
 
@@ -1852,7 +1908,8 @@ cd paqctl/gfk/client
 #### مرحله ۳: نصب وابستگی‌ها
 
 ```bash
-pip3 install scapy aioquic
+python3.11 -m venv ~/gfk-venv
+~/gfk-venv/bin/pip install scapy aioquic
 ```
 
 #### مرحله ۴: ایجاد parameters.py
@@ -1862,7 +1919,7 @@ pip3 install scapy aioquic
 #### مرحله ۵: اجرا
 
 ```bash
-sudo python3 mainclient.py
+sudo ~/gfk-venv/bin/python mainclient.py
 ```
 
 پروکسی در `127.0.0.1:14000` است.
@@ -1893,8 +1950,8 @@ sudo python3 mainclient.py
 ```bash
 # دانلود paqet
 mkdir -p ~/paqet && cd ~/paqet
-curl -LO https://github.com/hanselime/paqet/releases/download/v1.0.0-alpha.20/paqet-linux-amd64-v1.0.0-alpha.20.tar.gz
-tar -xzf paqet-linux-amd64-v1.0.0-alpha.20.tar.gz
+curl -LO https://github.com/hanselime/paqet/releases/download/v1.0.0-alpha.21/paqet-linux-amd64-v1.0.0-alpha.21.tar.gz
+tar -xzf paqet-linux-amd64-v1.0.0-alpha.21.tar.gz
 chmod +x paqet_linux_amd64
 
 # ایجاد config
@@ -1911,7 +1968,7 @@ network:
   interface: "eth0"  # اینترفیس شبکه (ip link show)
   ipv4:
     addr: "YOUR_LOCAL_IP:0"  # IP محلی شما، مثلا 192.168.1.100:0
-    router_mac: "YOUR_ROUTER_MAC"  # MAC روتر (ip neigh | grep default)
+    router_mac: "YOUR_ROUTER_MAC"  # MAC روتر: ip neigh show $(ip route show default | awk '{print $3; exit}')
 
 server:
   addr: "YOUR_SERVER_IP:8443"
@@ -1921,6 +1978,7 @@ transport:
   kcp:
     mode: "fast"
     key: "YOUR_SECRET_KEY"
+    mtu: 1200
 EOF
 
 # اجرا (نیاز به root)
@@ -1932,9 +1990,10 @@ sudo ./paqet_linux_amd64 run -c config.yaml
 ### گزینه B: GFK
 
 ```bash
-# نصب وابستگی‌ها
-sudo apt install python3 python3-pip  # Debian/Ubuntu
-pip3 install scapy aioquic
+# نصب وابستگی‌ها (Python 3.10 یا جدیدتر لازم است)
+sudo apt install python3 python3-venv  # Debian/Ubuntu
+python3 -m venv ~/gfk-venv
+~/gfk-venv/bin/pip install scapy aioquic
 
 # کلون و پیکربندی
 git clone https://github.com/SamNet-dev/paqctl.git
@@ -1942,7 +2001,7 @@ cd paqctl/gfk/client
 
 # ایجاد parameters.py (مشابه بخش macOS)
 # سپس اجرا:
-sudo python3 mainclient.py
+sudo ~/gfk-venv/bin/python mainclient.py
 ```
 
 ### پیکربندی مرورگر
@@ -1960,7 +2019,7 @@ Firefox: Settings → Network Settings → Manual proxy → SOCKS5 `127.0.0.1:10
 
 نمی‌توانید از GitHub دانلود کنید؟ (مثلاً پشت فایروال در ایران، چین و غیره)
 
-مشکلی نیست! Paqet فقط **یک فایل کوچک** (~۸ مگابایت) است. از جای دیگر دانلود کنید و کپی کنید.
+مشکلی نیست! Paqet فقط **یک فایل کوچک** (~۱۰ مگابایت) است. از جای دیگر دانلود کنید و کپی کنید.
 
 ---
 
@@ -1971,11 +2030,12 @@ Firefox: Settings → Network Settings → Manual proxy → SOCKS5 `127.0.0.1:10
 sudo paqctl info
 ```
 
-این ۳ چیز را یادداشت کنید:
+این ۴ چیز را یادداشت کنید:
 ```
 آی‌پی سرور:    _______________  (مثلاً 185.1.2.3)
 پورت:         _______________  (مثلاً 8443)
-کلید:          _______________  (مثلاً mySecretKey123)
+کلید:          _______________  (مثلاً mySecretKey12345)
+نسخه paqet:    _______________  (مثلاً v1.0.0-alpha.21)
 ```
 
 ---
@@ -1986,18 +2046,18 @@ sudo paqctl info
 
 **بروید به:** https://github.com/hanselime/paqet/releases
 
-> **نکته:** آخرین نسخه را چک کنید. مثال‌های زیر از v1.0.0-alpha.20 استفاده می‌کنند - اگر جدیدتر موجود است آن را بگیرید.
+> **مهم:** همان نسخه‌ای را دانلود کنید که روی سرور شما اجرا می‌شود (`sudo paqctl version` روی سرور). نسخه‌های مختلف به هم وصل نمی‌شوند. مثال‌های زیر از v1.0.0-alpha.21 استفاده می‌کنند.
 
 **فایل مناسب سیستم کلاینت خود را دانلود کنید:**
 
 | سیستم کلاینت شما | این فایل را دانلود کنید |
 |-----------------|----------------------|
-| ویندوز | `paqet-windows-amd64-v1.0.0-alpha.20.zip` |
-| لینوکس (اکثر کامپیوترها) | `paqet-linux-amd64-v1.0.0-alpha.20.tar.gz` |
-| لینوکس (Raspberry Pi 3/4/5, ARM 64-bit) | `paqet-linux-arm64-v1.0.0-alpha.20.tar.gz` |
-| لینوکس (Raspberry Pi 2, ARM 32-bit) | `paqet-linux-arm32-v1.0.0-alpha.20.tar.gz` |
-| مک (Intel) | `paqet-darwin-amd64-v1.0.0-alpha.20.tar.gz` |
-| مک (M1/M2/M3) | `paqet-darwin-arm64-v1.0.0-alpha.20.tar.gz` |
+| ویندوز | `paqet-windows-amd64-v1.0.0-alpha.21.zip` |
+| لینوکس (اکثر کامپیوترها) | `paqet-linux-amd64-v1.0.0-alpha.21.tar.gz` |
+| لینوکس (Raspberry Pi 3/4/5, ARM 64-bit) | `paqet-linux-arm64-v1.0.0-alpha.21.tar.gz` |
+| لینوکس (Raspberry Pi 2, ARM 32-bit) | `paqet-linux-arm32-v1.0.0-alpha.21.tar.gz` |
+| مک (Intel) | `paqet-darwin-amd64-v1.0.0-alpha.21.tar.gz` |
+| مک (M1/M2/M3) | `paqet-darwin-arm64-v1.0.0-alpha.21.tar.gz` |
 
 ---
 
@@ -2005,14 +2065,14 @@ sudo paqctl info
 
 **در لینوکس/مک:**
 ```bash
-tar -xzf paqet-linux-amd64-v1.0.0-alpha.20.tar.gz
+tar -xzf paqet-linux-amd64-v1.0.0-alpha.21.tar.gz
 mv paqet_linux_amd64 paqet
 chmod +x paqet
 ```
 
 **در ویندوز:**
 - روی فایل ZIP راست‌کلیک کنید ← "Extract All"
-- فایل `paqet.exe` را خواهید داشت
+- فایل `paqet_windows_amd64.exe` را خواهید داشت. نام آن را به `paqet.exe` تغییر دهید
 
 ---
 
@@ -2045,8 +2105,8 @@ scp paqet user@CLIENT_IP:/home/user/paqet
 
 | سیستم‌عامل | پیدا کردن IP محلی | پیدا کردن MAC روتر |
 |-----------|------------------|-------------------|
-| لینوکس | `ip addr` یا `hostname -I` | `ip neigh \| grep default` |
-| مک | `ifconfig en0 \| grep inet` | `arp -a \| grep gateway` |
+| لینوکس | `ip addr` یا `hostname -I` | `ip neigh show $(ip route show default \| awk '{print $3; exit}')` |
+| مک | `ifconfig en0 \| grep inet` | `arp -n $(route -n get default \| awk '/gateway/{print $2}')` |
 | ویندوز | `ipconfig` | `arp -a` (دنبال IP گیت‌وی بگردید) |
 
 **این را کپی کنید و مقادیر خود را بگذارید:**
@@ -2074,9 +2134,15 @@ transport:
   kcp:
     mode: "fast"
     key: "YOUR_SECRET_KEY"
+    mtu: 1200
 ```
 
-> **نکته ویندوز:** مقدار `interface: ""` را خالی بگذارید - paqet خودش تشخیص می‌دهد. یا نام اینترفیس را در Network Connections پیدا کنید.
+> **نکته ویندوز:** اول [Npcap](https://npcap.com) را نصب کنید. paqet اینترفیس را خودش تشخیص نمی‌دهد: نام کارت شبکه را در `interface` بنویسید و زیر آن یک خط `guid` اضافه کنید. در PowerShell دستور `Get-NetAdapter | Select-Object Name, InterfaceGuid` هر دو مقدار را نشان می‌دهد.
+> ```yaml
+> network:
+>   interface: "Ethernet"
+>   guid: '\Device\NPF_{YOUR-INTERFACE-GUID}'
+> ```
 
 **مثال با مقادیر واقعی:**
 ```yaml
@@ -2101,7 +2167,8 @@ transport:
   protocol: "kcp"
   kcp:
     mode: "fast"
-    key: "mySecretKey123"
+    key: "mySecretKey12345"
+    mtu: 1200
 ```
 
 ---
@@ -2124,10 +2191,12 @@ paqet.exe run -c config.yaml
 
 باید این را ببینید:
 ```
-[INFO] Starting paqet client...
-[INFO] Connecting to server...
-[INFO] SOCKS5 proxy listening on 127.0.0.1:1080
+[INFO] Starting client...
+[INFO] client IPv4:192.168.1.100 IPv6:<nil> -> 185.1.2.3:8443 (1 connections)
+[INFO] SOCKS5 server listening on 127.0.0.1:1080
 ```
+
+این خط‌ها حتی اگر سرور جواب ندهد هم نمایش داده می‌شوند، پس تست مرحله ۸ را انجام دهید.
 
 ---
 
@@ -2158,6 +2227,7 @@ paqet.exe run -c config.yaml
 **"Connection refused" یا تایم‌اوت:**
 - چک کنید سرور اجرا باشد: `sudo paqctl status` روی VPS
 - چک کنید IP/پورت/کلید در config.yaml درست باشد
+- چک کنید نسخه paqet سرور همین نسخه باشد: `sudo paqctl version` روی VPS
 - چک کنید فایروال VPS پورت را اجازه دهد
 
 **"Permission denied":**
@@ -2184,20 +2254,24 @@ sudo paqctl stop      # توقف سرویس
 sudo paqctl restart   # ریستارت
 sudo paqctl info      # اطلاعات اتصال
 sudo paqctl logs      # مشاهده لاگ‌ها
+sudo paqctl version   # نمایش نسخه paqctl و paqet
+sudo paqctl update    # نصب نسخه تست‌شده paqet (سرور و همه کلاینت‌ها را با هم آپدیت کنید)
 
 # عیب‌یابی و مانیتورینگ
-sudo paqctl monitor     # مانیتورینگ کاربران فعال و آی‌پی‌های متصل
+sudo paqctl health      # بررسی سلامت (روی کلاینت SOCKS5 یک صفحه هم از داخل تانل باز می‌کند)
+sudo paqctl monitor     # آدرس کلاینت‌های اخیر paqet از روی لاگ (برای GFK در دسترس نیست)
 sudo paqctl speedtest   # تست سرعت و پهنای باند سرور
 sudo paqctl routing     # بررسی نشت DNS و وضعیت روتینگ
 
 # امنیت و کنترل دسترسی
-sudo paqctl ban <ip>    # مسدودسازی آی‌پی مزاحم در فایروال
+sudo paqctl ban <ip>    # مسدودسازی آی‌پی در فایروال (کلاینت‌های تانل paqet/GFK را قطع نمی‌کند، برای آن از rotate-key استفاده کنید)
 sudo paqctl unban <ip>  # رفع مسدودی آی‌پی
-sudo paqctl rotate-key  # تغییر سریع و خودکار کلید رمزنگاری / کد احراز هویت
+sudo paqctl rotate-key  # کلید رمزنگاری / کد احراز هویت جدید (همه کلاینت‌ها برای اتصال دوباره به مقدار جدید نیاز دارند)
 
 # بهینه‌سازی و توربو (نسخه v1.1.0)
 sudo paqctl turbo       # فعال‌سازی حالت توربو هسته سیستم‌عامل (BBR و بافر پرسرعت)
-sudo paqctl watchdog    # واچ‌داگ خودکار جهت پایش سلامت و ریکاوری بدون قطعی
+sudo paqctl turbo-off   # خاموش کردن حالت توربو
+sudo paqctl watchdog enable   # اجرای دوباره paqet/GFK اگر پردازش آن متوقف شود (همچنین: disable و status)
 sudo paqctl tune        # منوی تنظیمات پروفایل‌های بهینه‌سازی KCP (استاندارد، ضد-پکت‌لاس، ترافیک CDN، گیمینگ)
 
 # نگهداری و ابزارهای کاربردی
@@ -2212,8 +2286,8 @@ sudo paqctl import      # وارد کردن رشته متنی کانفیگ و ر
 
 - **کلیدها را تغییر دهید** - هرگز از مقادیر نمونه استفاده نکنید
 - **آی‌پی VPS را خصوصی نگه دارید**
-- **از کلیدهای قوی استفاده کنید** - حداقل ۱۶ کاراکتر
-- **به‌روز نگه دارید** - `sudo paqctl update`
+- **از کلیدهای قوی استفاده کنید** - حداقل ۱۶ کاراکتر. مجاز: حروف انگلیسی، اعداد و `. _ ~ + / = @ : , # % ^ * -`
+- **به‌روز نگه دارید** - `sudo paqctl update`، روی سرور و همه کلاینت‌ها با هم
 
 ---
 
@@ -2258,6 +2332,19 @@ sudo paqctl import      # وارد کردن رشته متنی کانفیگ و ر
 2. منابع VPS را بررسی کنید
 3. پورت توسط ISP مسدود نشده باشد
 4. بین Paqet و GFK سوییچ کنید
+</details>
+
+<details>
+<summary><strong>خطای <code>curl: (35) ... unexpected eof while reading</code>، یا ترافیک به سرور می‌رسد ولی چیزی باز نمی‌شود</strong></summary>
+
+کلاینت اتصال را قبول می‌کند، ولی تانل یا سرور آن را می‌بندد. این موارد را به ترتیب بررسی کنید:
+
+1. **نسخه یکسان paqet در دو طرف.** دستور `sudo paqctl version` را روی سرور و کلاینت اجرا کنید. اگر فرق دارند، روی هر دو `sudo paqctl update` را بزنید. اگر هنوز v1.1.0 دارید، اول بخش «آپدیت از v1.1.0» را انجام دهید. در ویندوز گزینه `8` منو نسخه را نشان می‌دهد و آپدیت می‌کند. اگر در لاگ سرور خطی مثل `accepted TCP stream 9: ... -> :2824` (بدون نام سایت) یا `failed to read protocol message` دیدید، نسخه‌ها فرق دارند.
+2. **کلید یکسان.** دستور `sudo grep key: /opt/paqctl/config.yaml` را در دو طرف اجرا و مقایسه کنید. با کلید اشتباه، `tcpdump` روی سرور بسته‌ها را نشان می‌دهد ولی در لاگ سرور برای آن‌ها خط `accepted TCP stream` نیست.
+3. **MTU برابر 1200 روی سرور.** دستور `sudo grep mtu: /opt/paqctl/config.yaml` را روی سرور اجرا کنید. اگر بیشتر از 1200 است، `sudo paqctl tune` را بزنید، گزینه `1` و بعد پروفایل Standard را انتخاب کنید. تغییر دادن فقط کلاینت مشکل دانلود را حل نمی‌کند. نشانه معمول: صفحه‌های کوچک HTTP باز می‌شوند ولی HTTPS بعد از ۸ تا ۱۶ ثانیه خطا می‌دهد.
+4. **DNS و دسترسی خروجی سرور.** دستور `curl -I https://www.google.com` را روی خود سرور اجرا کنید. اگر خطا داد، DNS یا فایروال خروجی سرور را درست کنید. در این حالت لاگ سرور `failed to establish TCP connection to ...` را نشان می‌دهد.
+
+هنگام تست، روی سرور `sudo paqctl logs` را باز نگه دارید و بعد از هر تغییر روی کلاینت `sudo paqctl health` را اجرا کنید.
 </details>
 
 ---

@@ -3,16 +3,17 @@
 :: Double-click to run
 
 :: Check for admin rights
-net session >nul 2>&1
+set "SELF=%~f0"
+fltmc >nul 2>&1
 if %errorlevel% neq 0 (
     echo Requesting Administrator privileges...
-    powershell -Command "Start-Process '%~f0' -Verb RunAs"
+    powershell -NoProfile -Command "$q=[char]34; Start-Process cmd.exe -Verb RunAs -ArgumentList ('/c '+$q+$q+$env:SELF+$q+$q)"
     exit /b
 )
 
 echo.
 echo ===============================================
-echo   PAQET CLIENT MANAGER (v1.1.0)
+echo   PAQET CLIENT MANAGER (v1.1.1)
 echo ===============================================
 echo.
 echo   Launching Paqet Client Interactive Menu...

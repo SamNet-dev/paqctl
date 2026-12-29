@@ -18,6 +18,7 @@ class TunnelServerProtocol(QuicConnectionProtocol):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.loop = asyncio.get_event_loop()
+        self.req_buffer = {}  # Partial request headers
         self.tcp_connections = {}  # Map TCP connections to QUIC streams
         self.udp_connections = {}  # Map UDP connections to QUIC streams
         self.udp_last_activity = {}  # Track last activity time for UDP connections
@@ -78,7 +79,7 @@ class TunnelServerProtocol(QuicConnectionProtocol):
     async def cleanup_stale_udp_connections(self):
         logger.info("UDP cleanup task running!")
         check_time = min(parameters.udp_timeout,60)
-        while True:
+        while self in active_protocols:
             await asyncio.sleep(check_time)  # Run cleanup every 60 seconds
             current_time = self.loop.time()
             stale_streams = [
@@ -91,6 +92,10 @@ class TunnelServerProtocol(QuicConnectionProtocol):
 
 
 
+    def send_backlog(self, stream_id):
+        stream = self._quic._streams.get(stream_id)
+        return len(stream.sender._buffer) if stream else 0
+
     async def forward_tcp_to_quic(self, stream_id, reader):
         logger.info(f"Task TCP to QUIC started")
         try:
@@ -101,6 +106,8 @@ class TunnelServerProtocol(QuicConnectionProtocol):
                 # logger.info(f"Forwarding data from TCP to QUIC on stream {stream_id}")
                 self._quic.send_stream_data(stream_id=stream_id, data=data, end_stream=False)
                 self.transmit()  # Flush
+                while stream_id in self.tcp_connections and self.send_backlog(stream_id) > 1048576:
+                    await asyncio.sleep(0.01)
         except Exception as e:
             logger.info(f"Error forwarding TCP to QUIC: {e}")
         finally:
@@ -158,7 +165,6 @@ class TunnelServerProtocol(QuicConnectionProtocol):
                 self.transport = transport
 
             def datagram_received(self, data, addr):
-                logger.info(f"put this to queue data={data} addr={addr}")
                 self.queue.put_nowait((data, addr))
 
             def error_received(self, exc):
@@ -210,6 +216,9 @@ class TunnelServerProtocol(QuicConnectionProtocol):
 
                 if event.end_stream:
                     logger.info(f"Stream={event.stream_id} closed by client.")
+                    self.req_buffer.pop(event.stream_id, None)
+                    if event.data and event.stream_id in self.tcp_connections:
+                        self.tcp_connections[event.stream_id][1].write(event.data)
                     self.close_this_stream(event.stream_id)
 
                 # Forward data to the corresponding TCP connection
@@ -229,15 +238,18 @@ class TunnelServerProtocol(QuicConnectionProtocol):
                     socket_port = 0
 
                     # Assume req is like => auth+"connect,udp,443,!###!"
-                    new_req = event.data.split(b",!###!", 1)
+                    # The header can arrive split over several packets
+                    req = self.req_buffer.pop(event.stream_id, b"") + event.data
+                    if b",!###!" not in req and len(req) < 512:
+                        self.req_buffer[event.stream_id] = req
+                        return
+                    new_req = req.split(b",!###!", 1)
                     req_header = ""
                     try:
                         req_header = new_req[0].decode("utf-8")
                     except Exception as e47:
                         logger.info(f"ERR in req decoding : {e47}")
                         req_header=""
-
-                    logger.info("New req comes -> " + req_header)
 
                     if req_header.startswith(parameters.quic_auth_code + "connect,"):
                         j = len(parameters.quic_auth_code) + 8
@@ -263,7 +275,8 @@ class TunnelServerProtocol(QuicConnectionProtocol):
                         else:
                             logger.info("Invalid Req: socket port unknown.")
                     else:
-                        logger.info("Invalid Req header")
+                        logger.info("Invalid Req header (wrong auth code?)")
+                        self.close_this_stream(event.stream_id)
 
             except Exception as e:
                 logger.info(f"Quic event server error: {e}")
@@ -284,10 +297,10 @@ async def run_server():
     configuration.max_data = parameters.quic_max_data
     configuration.max_stream_data = parameters.quic_max_stream_data
     configuration.idle_timeout = parameters.quic_idle_timeout
-    configuration.max_datagram_size = parameters.quic_mtu
+    configuration.max_datagram_size = max(1200, parameters.quic_mtu)
 
     # Start QUIC server
-    await serve("0.0.0.0", parameters.quic_server_port, configuration=configuration, create_protocol=TunnelServerProtocol)
+    await serve(parameters.quic_local_ip, parameters.quic_server_port, configuration=configuration, create_protocol=TunnelServerProtocol)
     logger.warning(f"Server listening for QUIC on port {parameters.quic_server_port}")
 
     # Keep the server running

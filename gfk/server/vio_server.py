@@ -3,7 +3,7 @@ import asyncio
 import random
 import parameters
 import logging
-import time
+import os
 
 
 
@@ -39,6 +39,7 @@ tcp_options=[
 
 async def async_sniff_realtime(qu1):
     logger.info("sniffer started")
+    loop = asyncio.get_running_loop()
     try:
         def process_packet(packet):
             # logger.info(f"sniffed before if at {time.time()}")
@@ -53,13 +54,13 @@ async def async_sniff_realtime(qu1):
                     return
                 client_ip = packet[IP].src
                 client_port = packet[TCP].sport
-                qu1.put_nowait( (data1,client_ip,client_port) )
+                loop.call_soon_threadsafe(qu1.put_nowait, (data1,client_ip,client_port,packet[IP].dst))
                 # logger.info(f"sniffed on tcp : {client_ip} {client_port}     at   {time.time()}")
 
 
         async def start_sniffer():
             sniffer = AsyncSniffer(prn=process_packet,
-                                   filter=f"tcp and dst host {vps_ip} and dst port {vio_tcp_server_port}",
+                                   filter=f"tcp and dst port {vio_tcp_server_port}",
                                    store=False)
             sniffer.start()
             return sniffer
@@ -73,19 +74,26 @@ async def async_sniff_realtime(qu1):
 
 
 async def forward_vio_to_quic(qu1, transport):
-    global client_ip
-    global client_port
     logger.info(f"Task vio to Quic started")
-    addr = (quic_local_ip,quic_server_port)
+    peers = {}  # (client ip, port, server ip) -> local UDP socket
+    loop = asyncio.get_running_loop()
     # addr = ("192.168.1.140",quic_server_port)
     try:
         while True:
             # update client_ip, client_port from the queue
-            data,client_ip,client_port = await qu1.get()
+            data, *peer = await qu1.get()
+            peer = tuple(peer)
             # logger.info(f"data qu1 fetched {data} at {time.time()}")
             if(data == None):
                 break
-            transport.sendto(data , addr)
+            sock = peers.pop(peer, None)
+            if sock is None or sock.is_closing():
+                sock, _ = await loop.create_datagram_endpoint(
+                    lambda: PeerProtocol(peer), remote_addr=(quic_local_ip, quic_server_port))
+                if len(peers) >= 256:
+                    peers.pop(next(iter(peers))).close()
+            peers[peer] = sock  # most recently used last
+            sock.sendto(data)
             # logger.info(f"data sent to udp {data} -> {addr} at {time.time()}")
             # qu1.task_done()
     except Exception as e:
@@ -99,9 +107,10 @@ basepkt = IP(src=vps_ip) / TCP(sport=vio_tcp_server_port, seq=1, flags=tcp_flags
 
 skt = conf.L3socket()
 
-def send_to_violated_TCP(binary_data,client_ip,client_port):
+def send_to_violated_TCP(binary_data,client_ip,client_port,vps_ip):
     # logger.info(f"client ip = {client_ip}")
     new_pkt = basepkt.copy()
+    new_pkt[IP].src = vps_ip
     new_pkt[IP].dst = client_ip
     new_pkt[TCP].dport = client_port
     new_pkt[TCP].seq = random.randint(1024,1048576)
@@ -121,7 +130,10 @@ async def forward_quic_to_vio(protocol):
             data = await protocol.queue.get()  # Wait for data from UDP
             if(data == None):
                 break
-            send_to_violated_TCP(data,client_ip,client_port)
+            try:
+                send_to_violated_TCP(data,client_ip,client_port,vps_ip)
+            except OSError as e:
+                logger.info(f"packet dropped: {e}")
             # logger.info(f"data send to tcp {data} at {time.time()}")
     except Exception as e:
         logger.info(f"Error forwarding QUIC to vio: {e}")
@@ -133,6 +145,7 @@ async def forward_quic_to_vio(protocol):
 
 async def start_udp_server(qu1):
         while True:
+            transport = None
             try:
                 logger.warning(f"violated tcp:{vio_tcp_server_port} -> quic {quic_local_ip}:{quic_server_port} -> ")
                 loop = asyncio.get_event_loop()
@@ -158,14 +171,26 @@ async def start_udp_server(qu1):
             except Exception as e:
                 logger.info(f"vioServer ERR: {e}")
             finally:
-                transport.close()
-                await asyncio.sleep(0.5)
-                transport.abort()
+                if transport is not None:
+                    transport.close()
+                    await asyncio.sleep(0.5)
+                    transport.abort()
                 logger.info("aborting transport ...")
                 await asyncio.sleep(1.5)
                 logger.info("vio inner finished")
 
 
+
+
+class PeerProtocol(asyncio.DatagramProtocol):
+    def __init__(self, peer):
+        self.peer = peer
+
+    def datagram_received(self, data, addr):
+        try:
+            send_to_violated_TCP(data, *self.peer)
+        except OSError as e:
+            logger.info(f"packet dropped: {e}")
 
 
 class UdpProtocol:
@@ -206,6 +231,13 @@ class UdpProtocol:
 
 
 
+async def watch_sniffer(sniffer):
+    while sniffer.thread.is_alive():
+        await asyncio.sleep(1)
+    logger.error(f"sniffer stopped: {getattr(sniffer, 'exception', None)}")
+    os._exit(1)  # restarted by the main script
+
+
 async def run_vio_server():
     sniffer = None
     try:
@@ -214,6 +246,7 @@ async def run_vio_server():
 
         await asyncio.gather(
             start_udp_server(qu1),
+            watch_sniffer(sniffer),
             return_exceptions=True
         )
 
@@ -233,4 +266,6 @@ async def run_vio_server():
 
 
 if __name__ == "__main__":
+    if str(conf.iface) == conf.loopback_name:
+        raise SystemExit("no network yet")
     asyncio.run(run_vio_server())

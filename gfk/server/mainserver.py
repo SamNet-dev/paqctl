@@ -10,8 +10,10 @@ scripts = ['quic_server.py', 'vio_server.py']
 
 def kill_existing_script(script_name):
     """Kill any existing instance of the script across Linux distros/containers"""
-    subprocess.run(['pkill', '-f', script_name], stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
-    subprocess.run(['killall', '-q', script_name], stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+    try:
+        subprocess.run(['pkill', '-f', script_name], stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+    except OSError:
+        pass  # procps is not installed
 
 
 def run_script(script_name):
@@ -39,6 +41,7 @@ def signal_handler(sig, frame):
 
 
 if __name__ == "__main__":
+    os.chdir(os.path.dirname(os.path.abspath(__file__)))
     signal.signal(signal.SIGINT, signal_handler)
     if hasattr(signal, 'SIGTERM'):
         signal.signal(signal.SIGTERM, signal_handler)
@@ -52,8 +55,11 @@ if __name__ == "__main__":
     print("GFK server running. Press Ctrl+C to stop.\n")
 
     try:
-        p1.wait()
-        p2.wait()
-        print("All subprocesses have completed.")
+        while True:
+            time.sleep(2)
+            for i, p in enumerate(processes):
+                if p.poll() is not None:
+                    print(f"{scripts[i]} exited ({p.returncode}). Restarting...", flush=True)
+                    processes[i] = subprocess.Popen([sys.executable, scripts[i]])
     except KeyboardInterrupt:
         signal_handler(None, None)
